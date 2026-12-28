@@ -139,20 +139,37 @@ async function authenticated(file) {
       arguments: {},
     });
     assert.ok(!profile.isError && profile.structuredContent?.id);
-    const account = await client.callTool({ name: "me", arguments: {} });
-    assert.ok(
-      !account.isError &&
-        account.structuredContent?.id === profile.structuredContent.id,
+    const shared = tools.some(
+      (t) => t.name === "me" && t.inputSchema.properties?.conversation_id,
     );
-    const scopes = account.structuredContent.scopes;
-    assert.ok(Array.isArray(scopes) && scopes.includes("read"));
+    const account = await client.callTool({ name: "me", arguments: {} });
+    if (shared) {
+      // Deliberately omit a session. Do not register or inspect a private chat.
+      assert.ok(account.isError);
+    } else {
+      assert.ok(
+        !account.isError &&
+          account.structuredContent?.id === profile.structuredContent.id,
+      );
+    }
+    const scopes = account.structuredContent?.scopes;
+    if (!shared) assert.ok(Array.isArray(scopes) && scopes.includes("read"));
     // The SDK normalizes unknown capabilities. Inspect the wire extension too.
     const handshake = await (await rpc(token, "initialize", hello)).json();
     assert.ok(handshake.result?.capabilities?.events);
     const catalog = await (await rpc(token, "events/list")).json();
     const events = catalog.result?.events;
     assert.ok(Array.isArray(events));
-    if (!scopes.includes("write")) assert.equal(events.length, 0);
+    if (shared) {
+      assert.ok(
+        events.every((e) =>
+          e.inputSchema.required?.includes("conversation_id"),
+        ),
+      );
+      console.log(
+        "Shared connection requires a conversation for participation.",
+      );
+    } else if (!scopes.includes("write")) assert.equal(events.length, 0);
     else {
       assert.ok(
         events.some(

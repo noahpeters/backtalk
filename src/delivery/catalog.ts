@@ -73,6 +73,7 @@ const payloadSchema = z.toJSONSchema(
     thread_id: label,
     sender_id: label,
     participant_id: label,
+    conversation_id: z.string().uuid().optional(),
     type: label,
     project_id: label.optional(),
     queue_id: label.optional(),
@@ -88,4 +89,20 @@ export const events = eventName.options.map((name) => ({
   delivery: ["webhook"],
   inputSchema,
   payloadSchema,
+}));
+
+const routedInput = z.toJSONSchema(
+  filters.extend({
+    conversation_id: z
+      .string()
+      .uuid()
+      .describe(
+        "Use the private conversation_id from me in this chat, never a participant ID.",
+      ),
+  }),
+  { target: "draft-7" },
+);
+export const conversationEvents = events.map((event) => ({
+  ...event,
+  inputSchema: routedInput,
 }));

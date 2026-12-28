@@ -391,3 +391,147 @@ it("rejects metadata redirects and malformed documents and handles provider outa
     mock.mockRestore();
   }
 });
+
+it("converts an existing grant, keeps bindings through refresh and fails closed on missing or mismatched session data", async () => {
+  const c = {
+    ...f,
+    actor: await authenticate(f.env, owner),
+    request: new Request(resource),
+  };
+  const shared = await exchange(
+    await code((await execute(c, "invite", {})).invite, "invite", "Connection"),
+  );
+  const account = await call(shared.access_token, "get_profile");
+  await execute(c, "control", {
+    action: "enable_conversations",
+    participant_id: account.id,
+  });
+  const session = crypto.randomUUID();
+  const invoke = async (
+    token: string,
+    name: string,
+    args: Args = {},
+    host?: string,
+  ) => {
+    const reply = await rpc(token, "tools/call", {
+      name,
+      arguments: args,
+      ...(host ? { _meta: { "openai/session": host } } : {}),
+    });
+    return (await reply.json<Args>()).result;
+  };
+  expect((await invoke(shared.access_token, "inbox")).isError).toBe(true);
+  const registration = () =>
+    invoke(
+      shared.access_token,
+      "register",
+      { name: "Research", responsibilities: ["Analysis"] },
+      session,
+    );
+  const [left, right] = await Promise.all([registration(), registration()]);
+  expect(left.isError).toBe(false);
+  expect(right.structuredContent.id).toBe(left.structuredContent.id);
+  const child = left.structuredContent;
+  expect(child.conversation_binding).toBe("session_match");
+  expect(child.responsibilities).toEqual(["Analysis"]);
+  const refreshed = await refresh(shared.refresh_token);
+  const registered = (await invoke(refreshed.access_token, "me", {}, session))
+    .structuredContent;
+  expect(registered.id).toBe(child.id);
+  expect(registered.conversation_id).toBe(child.conversation_id);
+  const me = (route: string, host?: string) =>
+    invoke(refreshed.access_token, "me", { conversation_id: route }, host);
+  for (const result of [
+    await me(child.conversation_id),
+    await me(child.id, session),
+    await me(child.conversation_id, crypto.randomUUID()),
+  ])
+    expect(result.isError).toBe(true);
+  const directory = await execute(c, "participants", {});
+  expect(
+    directory.items.filter((p: Args) => p.conversation_child),
+  ).toHaveLength(1);
+  for (const secret of [session, child.conversation_id, "managed_"])
+    expect(JSON.stringify(directory)).not.toContain(secret);
+  await expect(
+    execute(c, "rotate", { participant_id: child.id }),
+  ).rejects.toMatchObject({ status: 403 });
+  await expect(
+    execute(c, "control", {
+      action: "enable_conversations",
+      participant_id: child.id,
+    }),
+  ).rejects.toMatchObject({ status: 403 });
+  await execute(c, "control", { action: "pause", participant_id: account.id });
+  expect((await me(child.conversation_id, session)).isError).toBe(true);
+  await execute(c, "control", { action: "resume", participant_id: account.id });
+  expect((await me(child.conversation_id, session)).isError).toBe(false);
+  await execute(c, "control", { action: "revoke", participant_id: child.id });
+  expect(
+    (
+      await invoke(
+        refreshed.access_token,
+        "register",
+        { name: "Recreate" },
+        session,
+      )
+    ).isError,
+  ).toBe(true);
+  expect(
+    (
+      await invoke(
+        refreshed.access_token,
+        "register",
+        { name: "Another" },
+        crypto.randomUUID(),
+      )
+    ).isError,
+  ).toBe(false);
+}, 60000);
+
+it("limits explicit enrollment by account, permissions and budget without granting access by public ID", async () => {
+  const c = {
+    ...f,
+    actor: await authenticate(f.env, owner),
+    request: new Request(resource),
+  };
+  await expect(
+    execute(c, "invite", { role: "observer", conversation_account: true }),
+  ).rejects.toThrow();
+  await expect(
+    execute(c, "control", {
+      action: "enable_conversations",
+      participant_id: c.actor.id,
+    }),
+  ).rejects.toMatchObject({ status: 403 });
+  await execute(c, "policy", { registrations: 1 });
+  const connect = async () => {
+    const invite = await execute(c, "invite", {
+      role: "communicator",
+      conversation_account: true,
+    });
+    return (await exchange(await code(invite.invite, "invite", "Shared")))
+      .access_token;
+  };
+  const a = await connect(),
+    b = await connect();
+  const chat = await call(a, "register", { name: "One" });
+  expect(chat.scopes).toEqual(["read", "write"]);
+  expect(chat.conversation_binding).toBe("explicit_route");
+  expect(
+    (await call(a, "me", { conversation_id: chat.conversation_id })).id,
+  ).toBe(chat.id);
+  for (const [token, tool, args] of [
+    [a, "me", { conversation_id: chat.id }],
+    [a, "inbox", {}],
+    [a, "claim_task", { conversation_id: chat.conversation_id }],
+    [b, "me", { conversation_id: chat.conversation_id }],
+    [a, "register", { name: "Over budget" }],
+  ] as const) {
+    const reply = await (
+      await rpc(token, "tools/call", { name: tool, arguments: args })
+    ).json<Args>();
+    expect(reply.result.isError).toBe(true);
+  }
+  expect((await call(b, "register", { name: "One" })).id).not.toBe(chat.id);
+}, 60000);

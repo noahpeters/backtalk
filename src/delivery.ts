@@ -78,7 +78,7 @@ export async function deliveryAction(c: Context, action: string, a: Args) {
     db,
     `SELECT i.rowid seq,i.*,
     (SELECT json_group_array(json_object('id',d.id,'mode',s.mode,'event_name',s.event_name,'status',d.status,'attempts',d.attempts,
-      'next_at',d.next_at,'error',d.error,'delivered_at',d.delivered_at))
+      'next_at',d.next_at,'error',d.error,'delivered_at',d.delivered_at,'confirmed_at',d.confirmed_at,'confirmation_method',d.confirmation_method))
     FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id WHERE s.participant_id=i.participant_id AND d.message_id=i.message_id) deliveries
     ${scope} AND i.rowid<?5 AND i.rowid>?6 ORDER BY i.rowid DESC LIMIT ?7`,
     ...args,

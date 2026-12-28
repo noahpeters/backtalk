@@ -30,6 +30,10 @@ function form(values: Record<string, string>): RequestInit {
   };
 }
 
+function sessionMeta(session?: string) {
+  return session ? { _meta: { "openai/session": session } } : {};
+}
+
 async function setup() {
   const f = await fixture();
   const pending: Promise<unknown>[] = [];
@@ -122,6 +126,7 @@ async function setup() {
     invitation: string,
     modern: boolean,
     scope: string,
+    conversationAccount: boolean,
   ) {
     const verifier = randomBytes(48).toString("base64url");
     const state = randomUUID();
@@ -147,7 +152,7 @@ async function setup() {
       form({
         mode: "invite",
         name,
-        type: "external_agent",
+        type: conversationAccount ? "chatgpt_conversation" : "external_agent",
         credential: invitation,
         consent: "allow",
       }),
@@ -168,10 +173,15 @@ async function setup() {
     );
     expect(tokens.scope).toBe(scope);
     const version = modern ? "2026-07-28" : "2025-11-25";
-    async function rpc(method: string, params: Args = {}) {
+    async function wire(method: string, params: Args = {}) {
       const id = randomUUID();
       const metadata = modern
-        ? { _meta: { "io.modelcontextprotocol/protocolVersion": version } }
+        ? {
+            _meta: {
+              ...params._meta,
+              "io.modelcontextprotocol/protocolVersion": version,
+            },
+          }
         : {};
       const init = json(
         { id, jsonrpc: "2.0", method, params: { ...params, ...metadata } },
@@ -185,12 +195,20 @@ async function setup() {
       }
       const data = await read(endpoint, { ...init, headers });
       expect(data).toMatchObject({ id, jsonrpc: "2.0" });
+      return data;
+    }
+    async function rpc(method: string, params: Args = {}) {
+      const data = await wire(method, params);
       expect(data.error, method).toBeUndefined();
       if (modern) expect(data.result.resultType).toBe("complete");
       return data.result;
     }
-    async function call(tool: string, args: Args = {}) {
-      const result = await rpc("tools/call", { name: tool, arguments: args });
+    async function call(tool: string, args: Args = {}, session?: string) {
+      const result = await rpc("tools/call", {
+        name: tool,
+        arguments: args,
+        ...sessionMeta(session),
+      });
       expect(
         result.isError,
         tool + " " + (result.structuredContent?.error ?? ""),
@@ -219,7 +237,12 @@ async function setup() {
       ).toBe(202);
     const profile = await call("get_profile");
     expect(profile.name).toBe(name);
-    async function monitor(eventName: string, filters: Args = {}) {
+    async function monitor(
+      eventName: string,
+      filters: Args = {},
+      participantId = profile.id,
+      session?: string,
+    ) {
       const key = randomBytes(32);
       const url = "https://callbacks.example/" + randomUUID();
       keys.set(url, key);
@@ -237,7 +260,10 @@ async function setup() {
         cursor: null,
         ttlMs: 600000,
       };
-      const result = await rpc("events/subscribe", params);
+      const result = await rpc("events/subscribe", {
+        ...params,
+        ...sessionMeta(session),
+      });
       expect(result).toMatchObject({
         id: expect.any(String),
         cursor: expect.any(String),
@@ -251,6 +277,8 @@ async function setup() {
       expect(renewed.id).toBe(result.id);
       return {
         id: result.id,
+        url,
+        identity,
         stop: () => rpc("events/unsubscribe", identity),
         async receive() {
           await drain();
@@ -258,9 +286,17 @@ async function setup() {
           expect(next).toMatchObject({
             url,
             subscription: result.id,
-            event: { name: eventName, data: { participant_id: profile.id } },
+            event: {
+              name: eventName,
+              data: {
+                participant_id: participantId,
+                ...(filters.conversation_id
+                  ? { conversation_id: filters.conversation_id }
+                  : {}),
+              },
+            },
           });
-          return next!.event.data;
+          return { ...next!.event.data, event_id: next!.event.eventId };
         },
       };
     }
@@ -268,6 +304,7 @@ async function setup() {
       id: profile.id,
       call,
       rpc,
+      wire,
       monitor,
       revoke: () =>
         request(
@@ -288,6 +325,7 @@ async function setup() {
     drain,
     deliveries,
     verified,
+    callbackCount: () => outbound.mock.calls.length,
     secret: f.env.BOOTSTRAP_SECRET,
     async dispose() {
       outbound.mockRestore();
@@ -297,59 +335,75 @@ async function setup() {
   };
 }
 
+async function provision(f: Awaited<ReturnType<typeof setup>>) {
+  const challenge = await f.request(
+    endpoint,
+    json({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+  );
+  expect(challenge.status).toBe(401);
+  const metadata = challenge.headers
+    .get("www-authenticate")
+    ?.match(/resource_metadata="([^"]+)"/)?.[1];
+  expect(metadata).toBe(origin + "/.well-known/oauth-protected-resource/mcp");
+  const resource = await f.read(metadata!);
+  expect(resource).toMatchObject({
+    resource: endpoint,
+    authorization_servers: [origin],
+  });
+  const server = await f.read(
+    resource.authorization_servers[0] +
+      "/.well-known/oauth-authorization-server",
+  );
+  expect(server).toMatchObject({
+    issuer: origin,
+    code_challenge_methods_supported: ["S256"],
+  });
+  const client = await f.read(
+    server.registration_endpoint,
+    json({
+      redirect_uris: [redirect_uri],
+      token_endpoint_auth_method: "none",
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+    }),
+  );
+  expect(client.client_id).toBeTruthy();
+  const { token } = await f.read(
+    "/api/bootstrap",
+    json({ secret: f.secret, name: "Owner", workspace: "Direct MCP" }),
+  );
+  const admin = (action: string, input: Args = {}) =>
+    f.read("/api/" + action, json(input, token));
+  const { id: project_id } = await admin("create_project", {
+    name: "Release",
+  });
+  const connect = async (
+    name: string,
+    modern: boolean,
+    scope: string,
+    conversationAccount = false,
+  ) =>
+    f.connection(
+      server,
+      client.client_id,
+      name,
+      (
+        await admin("invite", {
+          project_id,
+          ...(conversationAccount ? { conversation_account: true } : {}),
+        })
+      ).invite,
+      modern,
+      scope,
+      conversationAccount,
+    );
+  return { project_id, admin, connect };
+}
+
 it("connects two independent OAuth grants via direct MCP, routes signed questions, replies and eligible queue work", async () => {
   const f = await setup();
   try {
-    const challenge = await f.request(
-      endpoint,
-      json({ jsonrpc: "2.0", id: 1, method: "initialize" }),
-    );
-    expect(challenge.status).toBe(401);
-    const metadata = challenge.headers
-      .get("www-authenticate")
-      ?.match(/resource_metadata="([^"]+)"/)?.[1];
-    expect(metadata).toBe(origin + "/.well-known/oauth-protected-resource/mcp");
-    const resource = await f.read(metadata!);
-    expect(resource).toMatchObject({
-      resource: endpoint,
-      authorization_servers: [origin],
-    });
-    const server = await f.read(
-      resource.authorization_servers[0] +
-        "/.well-known/oauth-authorization-server",
-    );
-    expect(server).toMatchObject({
-      issuer: origin,
-      code_challenge_methods_supported: ["S256"],
-    });
-    const client = await f.read(
-      server.registration_endpoint,
-      json({
-        redirect_uris: [redirect_uri],
-        token_endpoint_auth_method: "none",
-        grant_types: ["authorization_code", "refresh_token"],
-        response_types: ["code"],
-      }),
-    );
-    expect(client.client_id).toBeTruthy();
-    const { token } = await f.read(
-      "/api/bootstrap",
-      json({ secret: f.secret, name: "Owner", workspace: "Direct MCP" }),
-    );
-    const admin = (action: string, input: Args = {}) =>
-      f.read("/api/" + action, json(input, token));
-    const { id: project_id } = await admin("create_project", {
-      name: "Release",
-    });
-    const connect = async (name: string, modern: boolean, scope: string) =>
-      f.connection(
-        server,
-        client.client_id,
-        name,
-        (await admin("invite", { project_id })).invite,
-        modern,
-        scope,
-      );
+    const { project_id, connect } = await provision(f);
     const a = await connect("Requester", false, "read write");
     const b = await connect("Worker", true, "read write claim");
     expect(a.id).not.toBe(b.id);
@@ -517,3 +571,259 @@ it("connects two independent OAuth grants via direct MCP, routes signed question
     await f.dispose();
   }
 }, 60000);
+
+// The client supplies synthetic session metadata. This verifies Backtalk's
+// routing contract, not whether ChatGPT supplies or preserves those values.
+it("isolates two simulated conversations using the same OAuth grant, including signed replies, task events and revocation", async () => {
+  const f = await setup();
+  try {
+    const { connect, admin, project_id } = await provision(f);
+    const account = await connect(
+      "Shared account",
+      true,
+      "read write claim",
+      true,
+    );
+    const chat = async (name: string) => {
+      const session = randomUUID();
+      const call = (tool: string, args: Args = {}) =>
+        account.call(tool, args, session);
+      const { id, conversation_id } = await call("register", { name });
+      expect(id).not.toBe(account.id);
+      expect(conversation_id).toMatch(
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,
+      );
+      const monitor = (event: string, includeSession = false) =>
+        account.monitor(
+          event,
+          { conversation_id },
+          id,
+          includeSession ? session : undefined,
+        );
+      const inbox = async () =>
+        (await call("inbox", { unread: false })).items.map((m: Args) => m.id);
+      return { name, session, id, conversation_id, call, monitor, inbox };
+    };
+    const a = await chat("Research"),
+      b = await chat("Review");
+    expect(
+      new Set([a.id, b.id, a.conversation_id, b.conversation_id, account.id])
+        .size,
+    ).toBe(5);
+    for (const c of [a, b]) {
+      expect((await c.call("get_profile")).id).toBe(account.id);
+      expect(await c.call("me")).toMatchObject({
+        id: c.id,
+        conversation_id: c.conversation_id,
+        name: c.name,
+        projects: expect.arrayContaining([project_id]),
+        conversation_binding: "session_match",
+      });
+      // An independently retried enrollment must resolve to the same participant.
+      expect(await c.call("register", { name: c.name })).toMatchObject({
+        id: c.id,
+        conversation_id: c.conversation_id,
+      });
+    }
+    // Public directory IDs are usable as message destinations. Neither raw
+    // host metadata nor private callback routing handles belong in discovery.
+    const directory = await a.call("participants", { q: b.name });
+    expect(directory.items.map((p: Args) => p.id)).toContain(b.id);
+    expect(JSON.stringify(directory)).not.toContain(b.conversation_id);
+    expect(JSON.stringify(directory)).not.toContain(b.session);
+    for (const session of [undefined, a.session]) {
+      const denied = await account.wire("tools/call", {
+        name: "inbox",
+        arguments: { conversation_id: b.conversation_id },
+        ...sessionMeta(session),
+      });
+      expect(denied.result?.isError || denied.error?.code < 0).toBe(true);
+      expect(denied.error?.code).not.toBe(-32603);
+    }
+    async function confirm(
+      recipient: typeof a,
+      other: typeof a,
+      delivery: Args,
+    ) {
+      const { message_id, event_id } = delivery;
+      const diagnostics = async () =>
+        (await recipient.call("diagnostics", { message_id })).items[0]
+          .deliveries[0];
+      const ack = { status: "activated", message_id, event_id };
+      const wrong = await account.wire("tools/call", {
+        name: "ack",
+        arguments: ack,
+        ...sessionMeta(other.session),
+      });
+      expect(wrong.result?.isError || wrong.error?.code < 0).toBe(true);
+      expect(wrong.error?.code).not.toBe(-32603);
+      expect((await diagnostics()).confirmed_at).toBeFalsy();
+      await recipient.call("ack", ack);
+      expect(await diagnostics()).toMatchObject({
+        id: event_id,
+        confirmed_at: expect.any(Number),
+        confirmation_method: "session_match",
+      });
+    }
+    const catalog = await account.rpc("events/list");
+    const event = catalog.events.find((e: Args) => e.name === "message.direct");
+    expect(event.inputSchema.required).toContain("conversation_id");
+
+    // Fail closed before any callback challenge. A participant ID is not a route.
+    for (const params of [
+      { arguments: {} },
+      { arguments: { conversation_id: a.id } },
+      {
+        arguments: { conversation_id: b.conversation_id },
+        ...sessionMeta(a.session),
+      },
+    ]) {
+      const response = await account.wire("events/subscribe", {
+        name: "message.direct",
+        ...params,
+        delivery: {
+          mode: "webhook",
+          url: "https://callbacks.example/denied",
+          secret: "whsec_" + randomBytes(32).toString("base64"),
+        },
+      });
+      expect(response.error?.code).toBeLessThan(0);
+      expect(response.error.code).not.toBe(-32603);
+    }
+    expect(f.callbackCount()).toBe(0);
+
+    // A echoes session metadata during enrollment only. B routes solely by
+    // conversation_id. Both renew without a session and retain their routing.
+    const toA = await a.monitor("message.direct", true);
+    const toB = await b.monitor("message.direct");
+    expect(toA.id).not.toBe(toB.id);
+    expect(toA.url).not.toBe(toB.url);
+    expect(f.verified.size).toBe(2);
+    for (const [c, sub] of [
+      [a, toA],
+      [b, toB],
+    ] as const) {
+      expect(
+        (await c.call("subscriptions")).items.map((s: Args) => s.id),
+      ).toEqual([sub.id]);
+    }
+    const wrongStop = await account.wire("events/unsubscribe", {
+      ...toB.identity,
+      ...sessionMeta(a.session),
+    });
+    expect(wrongStop.error?.code).toBeLessThan(0);
+
+    const question = {
+      type: "question",
+      content: "Ready for review?",
+      recipients: [b.id],
+      expects_response: true,
+      idempotency_key: randomUUID(),
+    };
+    const { message, channel_id } = await a.call("direct", question);
+    expect((await a.call("direct", question)).message.id).toBe(message.id);
+    const incoming = await toB.receive();
+    expect(incoming).toMatchObject({
+      sender_id: a.id,
+      message_id: message.id,
+      channel_id,
+    });
+    expect(f.deliveries).toHaveLength(0);
+    expect(await a.inbox()).toEqual([]);
+    expect(await b.inbox()).toEqual([message.id]);
+    await confirm(b, a, incoming);
+    const response = {
+      type: "answer",
+      content: "Ready.",
+      channel_id,
+      reply_to: incoming.message_id,
+      expects_response: false,
+      idempotency_key: randomUUID(),
+    };
+    const answer = await b.call("send", response);
+    expect((await b.call("send", response)).id).toBe(answer.id);
+    await b.call("ack", {
+      message_id: incoming.message_id,
+      status: "processed",
+    });
+    const returned = await toA.receive();
+    expect(returned).toMatchObject({
+      sender_id: b.id,
+      message_id: answer.id,
+      thread_id: message.id,
+    });
+    expect(f.deliveries).toHaveLength(0);
+    expect(await a.inbox()).toEqual([answer.id]);
+    expect(await b.inbox()).toEqual([message.id]);
+    await confirm(a, b, returned);
+    await a.call("ack", { message_id: answer.id, status: "processed" });
+
+    // A third participant's private message must be invisible to B even if B
+    // supplies the exact message ID.
+    const privateNote = await admin("direct", {
+      recipients: [a.id],
+      content: "Private to Research",
+      type: "question",
+    });
+    expect((await toA.receive()).message_id).toBe(privateNote.message.id);
+    expect(
+      (await b.call("history", { message_id: privateNote.message.id })).items,
+    ).toEqual([]);
+    expect(await b.inbox()).toEqual([message.id]);
+    expect(f.deliveries).toHaveLength(0);
+
+    const assignmentsA = await a.monitor("task.assigned");
+    const assignmentsB = await b.monitor("task.assigned");
+    expect(
+      new Set([toA.url, toB.url, assignmentsA.url, assignmentsB.url]).size,
+    ).toBe(4);
+    for (const [sender, recipient, subscriber] of [
+      [a, b, assignmentsB],
+      [b, a, assignmentsA],
+    ] as const) {
+      const task = await sender.call("create_task", {
+        title: "Check the release evidence",
+        status: "ready",
+        project_id,
+        assignee_id: recipient.id,
+      });
+      const offer = await subscriber.receive();
+      expect(offer.task_id).toBe(task.id);
+      expect(f.deliveries).toHaveLength(0);
+      const claim = await recipient.call("claim_task", { id: offer.task_id });
+      expect(claim.assignee_id).toBe(recipient.id);
+      const result = await recipient.call("execution", {
+        execution_id: claim.execution_id,
+        action: "submit",
+        result: "Checked",
+      });
+      expect(result.status).toBe("completed");
+    }
+
+    // Revoke once with messages still pending for both recipients.
+    const queuedA = await b.call("send", {
+      channel_id,
+      type: "question",
+      content: "One last check?",
+    });
+    const queuedB = await a.call("send", {
+      channel_id,
+      type: "question",
+      content: "Which one?",
+    });
+    for (const [c, msg] of [
+      [a, queuedA],
+      [b, queuedB],
+    ] as const) {
+      expect(
+        (await c.call("diagnostics", { message_id: msg.id })).counts.pending,
+      ).toBe(1);
+    }
+    expect((await account.revoke()).ok).toBe(true);
+    await f.drain();
+    expect(f.deliveries).toHaveLength(0);
+    expect((await account.authorized()).status).toBe(401);
+  } finally {
+    await f.dispose();
+  }
+}, 90000);

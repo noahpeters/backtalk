@@ -50,19 +50,55 @@ export async function notify(env: Env, message: string) {
     );
 }
 
+// The same authorization check gates both a delivery attempt and background
+// cleanup. An ordinary subscription has one credential source (bearer or
+// OAuth). A conversation needs its current managed credential AND the
+// account's live OAuth grant. A missing binding must never fall back to the
+// ordinary path. Keep all credential data in D1.
+const accessJoins = `
+  LEFT JOIN conversation_bindings b ON b.participant_id=p.id
+  LEFT JOIN oauth_grants g ON g.id=s.grant_id
+  LEFT JOIN credentials k ON k.token_hash=coalesce(s.token_hash,g.parent_hash) AND k.participant_id=p.id
+  LEFT JOIN conversation_accounts a ON a.participant_id=b.account_id
+  LEFT JOIN participants root ON root.id=a.participant_id AND root.workspace_id=p.workspace_id
+  LEFT JOIN credentials parent_key ON parent_key.token_hash=g.parent_hash AND parent_key.participant_id=root.id`;
+const offer =
+  "s.event_name IN ('task.available','task.assigned','dependency.completed')";
+const credential = (key: "k" | "parent_key", participant: "p" | "root") => `(
+  ${participant}.revoked=0 AND ${participant}.role!='observer'
+  AND ${key}.revoked=0 AND ${key}.expires_at>?1
+  AND EXISTS(SELECT 1 FROM json_each(${key}.scopes) WHERE value='read')
+  AND EXISTS(SELECT 1 FROM json_each(${key}.scopes) WHERE value='write')
+  AND (NOT (${offer}) OR (${participant}.role!='communicator' AND
+    EXISTS(SELECT 1 FROM json_each(${key}.scopes) WHERE value='claim')))
+)`;
+const authorized = `
+  ${credential("k", "p")}
+  AND (s.mode!='mcp_events' OR NOT EXISTS(SELECT 1 FROM conversation_accounts direct WHERE direct.participant_id=p.id))
+  AND (s.grant_id IS NULL OR (
+    g.expires_at>?1 AND g.code_hash IS NULL AND g.access_hash IS NOT NULL
+    AND instr(' '||g.scopes||' ',' read ')>0 AND instr(' '||g.scopes||' ',' write ')>0
+    AND (NOT (${offer}) OR instr(' '||g.scopes||' ',' claim ')>0)
+  ))
+  AND (
+    (b.participant_id IS NULL AND k.token_hash NOT GLOB 'managed_*'
+      AND ((s.grant_id IS NULL AND s.token_hash IS NOT NULL)
+        OR (s.grant_id IS NOT NULL AND s.token_hash IS NULL)))
+    OR (s.mode='mcp_events' AND s.grant_id IS NOT NULL AND b.credential_hash=s.token_hash AND g.client_id=b.client_id
+      AND length(b.conversation_id)>0 AND root.role IN ('member','communicator') AND ${credential("parent_key", "root")})
+  )`;
+
 export async function recover(env: Env) {
   const now = Date.now();
   // Discard expired secrets, including those orphaned by grant revocation.
   await run(
     env.DB,
     `UPDATE subscriptions AS s SET callback=NULL,disabled=1 WHERE disabled=0 AND (
-    expires_at<=? OR (mode!='inbox' AND NOT EXISTS(
-      SELECT 1 FROM participants p LEFT JOIN oauth_grants g ON g.id=s.grant_id
-      JOIN credentials k ON k.token_hash=coalesce(g.parent_hash,s.token_hash) AND k.participant_id=p.id
-      WHERE p.id=s.participant_id AND p.revoked=0 AND k.revoked=0 AND k.expires_at>? AND (s.grant_id IS NULL OR g.expires_at>?)
+    expires_at<=?1 OR (mode!='inbox' AND NOT EXISTS(
+      SELECT 1 FROM participants p JOIN workspaces w ON w.id=p.workspace_id
+      ${accessJoins}
+      WHERE p.id=s.participant_id AND ${authorized}
     )))`,
-    now,
-    now,
     now,
   );
   await run(
@@ -122,20 +158,15 @@ async function claim(db: D1Database, id: string, lease: string, now: number) {
 }
 
 const reads = `SELECT d.*,s.mode,s.event_name,s.callback,s.participant_id,s.quiet_start,s.quiet_end,
-  m.channel_id,m.thread_id,m.sender_id,m.type,
+  m.channel_id,m.thread_id,m.sender_id,m.type,b.conversation_id,
   json_extract(m.envelope,'$.activity') activity,c.project_id,
   coalesce((SELECT min(prior.seq)-1 FROM deliveries pending JOIN messages prior ON prior.id=pending.message_id
     WHERE pending.subscription_id=d.subscription_id AND pending.status='pending' AND prior.seq<m.seq),m.seq) watermark,
   CASE WHEN s.disabled=1 OR s.expires_at<=?1 THEN 'subscription_ended'
-  WHEN p.revoked=1 OR k.revoked=1 OR k.expires_at<=?1 OR k.token_hash IS NULL
-       OR (s.grant_id IS NOT NULL AND (g.id IS NULL OR g.expires_at<=?1)) THEN 'access_revoked'
-  WHEN NOT EXISTS(SELECT 1 FROM json_each(k.scopes) WHERE value='write')
-    OR (s.event_name IN ('task.available','task.assigned','dependency.completed') AND
-        (NOT EXISTS (SELECT 1 FROM json_each(k.scopes) WHERE value='claim')
-          OR (s.grant_id IS NOT NULL AND instr(' '||g.scopes||' ',' claim ')=0))) THEN 'access_revoked'
-  WHEN cm.participant_id IS NULL OR p.workspace_id!=m.workspace_id OR p.activation!=s.mode THEN 'access_changed'
+  WHEN NOT coalesce((${authorized}),0) THEN 'access_revoked'
+  WHEN cm.participant_id IS NULL OR p.workspace_id!=m.workspace_id OR p.workspace_id!=c.workspace_id OR p.activation!=s.mode THEN 'access_changed'
   WHEN c.archived=1 OR c.stopped=1 OR t.stopped=1 THEN 'closed'
-  WHEN w.paused=1 OR p.paused=1 OR c.paused=1 OR t.paused=1 OR p.availability!='available' THEN 'paused'
+  WHEN w.paused=1 OR p.paused=1 OR root.paused=1 OR c.paused=1 OR t.paused=1 OR p.availability!='available' THEN 'paused'
   WHEN job.paused OR queue.paused OR project.paused THEN 'paused'
   WHEN json_extract(m.envelope,'$.activity.name') IN ('task.available','task.assigned') THEN
     CASE WHEN job.status IS NOT 'ready' OR job.offer_until IS NULL OR job.offer_until<=?1
@@ -156,8 +187,7 @@ const reads = `SELECT d.*,s.mode,s.event_name,s.callback,s.participant_id,s.quie
   LEFT JOIN task_projects project ON project.project_id=job.project_id
   LEFT JOIN thread_controls t ON t.thread_id=m.thread_id
   LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.participant_id=p.id
-  LEFT JOIN oauth_grants g ON g.id=s.grant_id
-  LEFT JOIN credentials k ON k.token_hash=coalesce(g.parent_hash,s.token_hash) AND k.participant_id=p.id
+  ${accessJoins}
   WHERE d.lease=?2 AND d.status='pending' ORDER BY d.seq`;
 
 function envelope(d: Args) {
@@ -174,6 +204,7 @@ function envelope(d: Args) {
       thread_id,
       sender_id,
       participant_id,
+      conversation_id: d.conversation_id ?? undefined,
       type,
       project_id: activity.project_id ?? d.project_id ?? undefined,
       task_id: activity.task_id ?? undefined,

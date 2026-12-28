@@ -36,7 +36,7 @@ const types = z.enum([
   "external_agent",
   "service",
 ]);
-const profile = z
+export const profile = z
   .object({
     description: z.string().max(2000),
     capabilities: z.array(name),
@@ -77,7 +77,7 @@ export const list = (items: Args[], limit: number) => ({
 export async function actorByHash(env: Env, tokenHash: string) {
   const row = await one(
     env.DB,
-    "SELECT p.*,c.expires_at credential_expires_at,w.name workspace_name,w.paused workspace_paused,c.scopes,c.token_hash FROM credentials c JOIN participants p ON p.id=c.participant_id JOIN workspaces w ON w.id=p.workspace_id WHERE token_hash=? AND expires_at>? AND c.revoked=0 AND p.revoked=0",
+    "SELECT p.*,EXISTS(SELECT 1 FROM conversation_accounts a WHERE a.participant_id=p.id) conversation_account,c.expires_at credential_expires_at,w.name workspace_name,w.paused workspace_paused,c.scopes,c.token_hash FROM credentials c JOIN participants p ON p.id=c.participant_id JOIN workspaces w ON w.id=p.workspace_id WHERE token_hash=? AND expires_at>? AND c.revoked=0 AND p.revoked=0",
     tokenHash,
     Date.now(),
   );
@@ -118,6 +118,8 @@ function present(row: Args, self = false) {
     ...details,
     ...p,
     paused: !!p.paused,
+    conversation_account: !!p.conversation_account,
+    conversation_child: !!p.conversation_child,
     workspace_paused: !!p.workspace_paused,
     connected: Date.now() - p.last_active < 90000,
     projects: JSON.parse(p.projects ?? "[]"),
@@ -190,6 +192,14 @@ async function create(env: Env, a: Args, bootstrap: boolean) {
       )
       .bind(pid, w, inv?.channel_id ?? null),
   );
+  if (inv?.conversation_account)
+    batch.push(
+      db
+        .prepare(
+          "INSERT INTO conversation_accounts(participant_id,channel_id,project_id) VALUES(?,?,?)",
+        )
+        .bind(pid, inv.channel_id, inv.project_id),
+    );
   if (inv?.project_id)
     batch.push(
       db
@@ -358,6 +368,8 @@ export async function access(
       const rows = await all(
         db,
         `SELECT p.rowid seq,p.*,
+ EXISTS(SELECT 1 FROM conversation_accounts ca WHERE ca.participant_id=p.id) conversation_account,
+ EXISTS(SELECT 1 FROM conversation_bindings cb WHERE cb.participant_id=p.id) conversation_child,
  (SELECT json_group_array(id) FROM associations WHERE participant_id=p.id AND kind='projects') projects,
  (SELECT json_group_array(id) FROM associations WHERE participant_id=p.id AND kind='teams') teams
  FROM participants p WHERE p.workspace_id=? AND p.revoked=0 AND (? IS NULL OR p.id=?) AND (? IS NULL OR EXISTS(SELECT 1 FROM associations WHERE participant_id=p.id AND id=?))
@@ -420,6 +432,15 @@ export async function access(
         "Cannot issue service credentials",
         403,
       );
+      check(
+        !(await one(
+          db,
+          "SELECT 1 FROM conversation_bindings WHERE participant_id=?",
+          target.id,
+        )),
+        "Manage this conversation through its account",
+        403,
+      );
       await db.batch([
         db
           .prepare("UPDATE credentials SET revoked=1 WHERE participant_id=?")
@@ -437,9 +458,14 @@ export async function access(
           "Cannot invite to DM",
         );
       if (a.project_id) await resource(c, "projects", a.project_id);
+      const shared = z.boolean().default(false).parse(a.conversation_account);
+      check(
+        !shared || a.role !== "observer",
+        "Conversation accounts need write permission",
+      );
       await run(
         db,
-        "INSERT INTO invitations(token_hash,workspace_id,role,channel_id,project_id,expires_at) VALUES(?,?,?,?,?,?)",
+        "INSERT INTO invitations(token_hash,workspace_id,role,channel_id,project_id,expires_at,conversation_account) VALUES(?,?,?,?,?,?,?)",
         await hash(invite),
         w,
         z
@@ -449,6 +475,7 @@ export async function access(
         a.channel_id ?? null,
         a.project_id ?? null,
         expires_at,
+        Number(shared),
       );
       return { invite, expires_at };
     }
@@ -545,13 +572,24 @@ export async function access(
     }
     case "control": {
       const op = z
-          .enum(["pause", "resume", "stop", "archive", "revoke"])
+          .enum([
+            "pause",
+            "resume",
+            "stop",
+            "archive",
+            "revoke",
+            "enable_conversations",
+          ])
           .parse(a.action),
         pause = Number(op !== "resume");
       check(
         [a.channel_id, a.thread_id, a.participant_id].filter(Boolean).length <=
           1,
         "Choose one target",
+      );
+      check(
+        op !== "enable_conversations" || a.participant_id,
+        "Choose an account",
       );
       if (a.participant_id) {
         const target = await resource(c, "participants", a.participant_id);
@@ -564,13 +602,49 @@ export async function access(
           "Use task controls for the queue service",
           403,
         );
+        if (op === "enable_conversations") {
+          check(
+            ["member", "communicator"].includes(target.role) &&
+              !(await one(
+                db,
+                "SELECT 1 FROM conversation_bindings WHERE participant_id=?",
+                target.id,
+              )),
+            "Only standalone members and communicators may host conversations",
+            403,
+          );
+          // Conversion never transfers prior DM or private room memberships.
+          await db.batch([
+            db
+              .prepare(
+                "INSERT OR IGNORE INTO conversation_accounts(participant_id) VALUES(?)",
+              )
+              .bind(target.id),
+            db
+              .prepare(
+                "UPDATE subscriptions SET disabled=1,stopped=1,callback=NULL,verified_key=NULL WHERE participant_id=? AND mode='mcp_events'",
+              )
+              .bind(target.id),
+            db
+              .prepare(
+                "UPDATE deliveries SET status='cancelled',next_at=NULL,lease=NULL,error='account_converted' WHERE status='pending' AND subscription_id IN (SELECT id FROM subscriptions WHERE participant_id=? AND mode='mcp_events')",
+              )
+              .bind(target.id),
+            db
+              .prepare(
+                "UPDATE participants SET activation='manual' WHERE id=? AND activation='mcp_events'",
+              )
+              .bind(target.id),
+          ]);
+          break;
+        }
         check(
           target.id !== p.id && ["pause", "resume", "revoke"].includes(op),
           "Invalid participant operation",
         );
         await run(
           db,
-          "UPDATE participants SET paused=?,revoked=? WHERE id=?",
+          "UPDATE participants SET paused=?,revoked=max(revoked,?) WHERE id=?",
           pause,
           Number(op === "revoke"),
           target.id,
@@ -616,6 +690,7 @@ export async function access(
           .object({
             messages: positive,
             activations: positive,
+            registrations: positive,
             per_participant: positive,
             per_thread: positive,
             continuations: positive,

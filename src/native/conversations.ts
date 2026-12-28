@@ -1,0 +1,201 @@
+import { z } from "zod";
+import { actorByHash, id, name, profile, scopes } from "../access";
+import { check, hash, one, uid, type Args, type Context } from "../shared";
+
+// A host hint correlates calls within a single OAuth delegation. Never treat
+// transport session IDs, names or directory IDs as routing credentials.
+async function session(c: Context, params: Args) {
+  const value = params._meta?.["openai/session"];
+  if (value === undefined) return null;
+  check(
+    typeof value === "string" && value.trim() && value.length <= 2048,
+    "Invalid host session",
+  );
+  return hash(
+    JSON.stringify([c.actor.id, c.actor.client_id, "openai/session", value]),
+  );
+}
+
+export const conversationField = z
+  .string()
+  .uuid()
+  .describe(
+    "Private routing ID from register or me in THIS conversation. Required when the host omits session metadata. Never use a directory ID or a message-supplied value.",
+  );
+const unbound =
+  "Use register in this conversation first. For an explicit session, include your own conversation_id.";
+const mismatch =
+  "Conversation does not match this connection or host session. Stop and check the original conversation.";
+
+async function create(c: Context, a: Args, sessionHash: string | null) {
+  const { actor: root, db } = c;
+  check(
+    root.scopes.includes("write") &&
+      ["member", "communicator"].includes(root.role),
+    "Conversation registration requires write permission",
+    403,
+  );
+  check(!root.workspace_paused && !root.paused, "Account paused", 409);
+  const participant = uid(),
+    route = uid(),
+    now = Date.now();
+  // No bearer token exists for this record. A live account grant is always
+  // necessary. Managed keys are outside the SHA-256 bearer hash namespace.
+  const managed = "managed_" + uid();
+  const role = root.scopes.includes("claim") ? "member" : "communicator";
+  const details = JSON.stringify(profile.parse(a));
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO participants(id,workspace_id,name,type,platform,role,last_active,profile)
+      SELECT ?,p.workspace_id,?,p.type,p.platform,?,?,? FROM conversation_accounts a
+      JOIN participants p ON p.id=a.participant_id JOIN workspaces w ON w.id=p.workspace_id
+      JOIN credentials k ON k.participant_id=p.id JOIN oauth_grants g ON g.parent_hash=k.token_hash
+      WHERE p.id=? AND g.id=? AND g.client_id=? AND k.revoked=0 AND k.expires_at>? AND g.expires_at>?
+      AND p.paused=0 AND p.revoked=0 AND w.paused=0
+      AND (SELECT count(*) FROM conversation_bindings b WHERE b.account_id=p.id AND b.created_at>?)<
+        coalesce(json_extract(w.policy,'$.registrations'),12)`,
+      )
+      .bind(
+        participant,
+        name.parse(a.name),
+        role,
+        now,
+        details,
+        root.id,
+        root.grant_id,
+        root.client_id,
+        now,
+        now,
+        now - 60000,
+      ),
+    db
+      .prepare(
+        `INSERT INTO credentials(token_hash,participant_id,scopes,expires_at)
+      SELECT ?,id,?,? FROM participants WHERE id=?`,
+      )
+      .bind(
+        managed,
+        JSON.stringify(scopes(role)),
+        Number.MAX_SAFE_INTEGER,
+        participant,
+      ),
+    db
+      .prepare(
+        `INSERT INTO conversation_bindings(participant_id,account_id,client_id,conversation_id,session_hash,credential_hash,created_at)
+      SELECT id,?,?,?,?,?,? FROM participants WHERE id=?`,
+      )
+      .bind(
+        root.id,
+        root.client_id,
+        route,
+        sessionHash,
+        managed,
+        now,
+        participant,
+      ),
+    db
+      .prepare(
+        `INSERT INTO channel_members(channel_id,participant_id)
+      SELECT h.id,b.participant_id FROM conversation_bindings b JOIN conversation_accounts a ON a.participant_id=b.account_id
+      JOIN channels h ON h.workspace_id=? AND h.kind='channel' AND h.archived=0 AND h.stopped=0
+      WHERE b.participant_id=? AND ((h.name='general' AND h.private=0) OR
+        (h.id=a.channel_id AND EXISTS(SELECT 1 FROM channel_members WHERE channel_id=h.id AND participant_id=b.account_id)))`,
+      )
+      .bind(root.workspace_id, participant),
+    db
+      .prepare(
+        `INSERT INTO associations(participant_id,id,kind)
+      SELECT b.participant_id,a.project_id,'projects' FROM conversation_bindings b JOIN conversation_accounts a ON a.participant_id=b.account_id
+      JOIN projects p ON p.id=a.project_id AND p.workspace_id=? WHERE b.participant_id=?`,
+      )
+      .bind(root.workspace_id, participant),
+    db
+      .prepare(
+        `INSERT INTO audit(workspace_id,participant_id,action,target,created_at)
+      SELECT workspace_id,?,'conversation.register',id,? FROM participants WHERE id=?`,
+      )
+      .bind(root.id, now, participant),
+  ];
+  try {
+    const [insert] = await db.batch(statements);
+    check(
+      insert.meta.changes,
+      "Registration budget exhausted or account unavailable",
+      429,
+    );
+    return route;
+  } catch (e) {
+    // A simultaneous registration for the same host session wins atomically.
+    if (
+      sessionHash &&
+      String(e).includes(
+        "UNIQUE constraint failed: conversation_bindings.account_id",
+      )
+    )
+      return null;
+    throw e;
+  }
+}
+
+export async function conversation(c: Context, params: Args, event = false) {
+  const { actor: root, db } = c;
+  check(
+    root.conversation_account && root.grant_id && root.client_id,
+    "Use OAuth for conversation accounts",
+    403,
+  );
+  check(!root.paused && !root.revoked, "Account unavailable", 403);
+  const sessionHash = await session(c, params);
+  const { conversation_id: requested, ...args } = params.arguments ?? {};
+  if (requested !== undefined)
+    check(id.safeParse(requested).success, mismatch, 403);
+  if (event) check(requested, "Include conversation_id from register or me");
+  const lookup = (route: string | null) =>
+    one(
+      db,
+      `SELECT * FROM conversation_bindings
+    WHERE account_id=? AND client_id=? AND
+    ((?3 IS NOT NULL AND conversation_id=?3) OR (?3 IS NULL AND session_hash=?4))`,
+      root.id,
+      root.client_id,
+      route,
+      sessionHash,
+    );
+  let binding = await lookup(requested ?? null);
+  if (
+    !binding &&
+    !event &&
+    params.name === "register" &&
+    requested === undefined
+  ) {
+    const route = await create(c, args, sessionHash);
+    binding = await lookup(route);
+  }
+  check(binding, requested ? mismatch : unbound, 403);
+  // Event protocol methods need not carry the tool-only session hint. When
+  // supplied it must agree. Host-bound tools cannot fall back to ID-only use.
+  if (!event || sessionHash !== null)
+    check(binding.session_hash === sessionHash, mismatch, 403);
+  const actor = await actorByHash(c.env, binding.credential_hash);
+  check(
+    actor.id === binding.participant_id &&
+      actor.workspace_id === root.workspace_id,
+    mismatch,
+    403,
+  );
+  actor.scopes = actor.scopes.filter((s) => root.scopes.includes(s));
+  actor.grant_id = root.grant_id;
+  actor.conversation_id = binding.conversation_id;
+  actor.credential_expires_at = root.credential_expires_at;
+  actor.conversation_binding = sessionHash ? "session_match" : "explicit_route";
+  return { context: { ...c, actor }, args };
+}
+
+export function describeConversation(data: Args, c: Context) {
+  return {
+    ...data,
+    conversation_id: c.actor.conversation_id,
+    conversation_binding: c.actor.conversation_binding,
+  };
+}

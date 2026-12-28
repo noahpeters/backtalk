@@ -354,6 +354,48 @@ export async function messaging(c: Context, action: string, a: Args) {
   }
   if (action === "ack") {
     const now = Date.now();
+    if (a.event_id !== undefined) {
+      check(
+        p.conversation_id &&
+          p.grant_id &&
+          a.status === "activated" &&
+          !a.channel_id,
+        "Confirm an event with activated status in its conversation",
+      );
+      const event = z.string().min(1).max(128).parse(a.event_id);
+      const message = id.parse(a.message_id);
+      const [receipt] = await db.batch([
+        db
+          .prepare(
+            `UPDATE deliveries SET confirmed_at=coalesce(confirmed_at,?),confirmation_method=coalesce(confirmation_method,?)
+          WHERE id=? AND message_id=? AND status='delivered' AND subscription_id IN (
+            SELECT s.id FROM subscriptions s JOIN conversation_bindings b ON b.participant_id=s.participant_id
+            JOIN messages m ON m.id=? JOIN channel_members cm ON cm.channel_id=m.channel_id AND cm.participant_id=b.participant_id
+            WHERE s.participant_id=? AND s.grant_id=? AND s.mode='mcp_events' AND b.conversation_id=?)`,
+          )
+          .bind(
+            now,
+            p.conversation_binding,
+            event,
+            message,
+            message,
+            p.id,
+            p.grant_id,
+            p.conversation_id,
+          ),
+        db
+          .prepare(
+            "UPDATE inbox SET activated_at=coalesce(activated_at,?) WHERE changes()>0 AND message_id=? AND participant_id=?",
+          )
+          .bind(now, message, p.id),
+      ]);
+      check(
+        receipt.meta.changes,
+        "No delivered event for this conversation and message",
+        403,
+      );
+      return { ok: true, confirmation_method: p.conversation_binding };
+    }
     if (a.channel_id) {
       await member(c, a.channel_id);
       await run(

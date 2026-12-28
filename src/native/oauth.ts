@@ -75,7 +75,7 @@ export async function identify(
   const now = Date.now();
   const g = await one(
     env.DB,
-    "SELECT id, parent_hash, scopes FROM oauth_grants WHERE access_hash=? AND resource=? AND access_expires_at>? AND expires_at>?",
+    "SELECT id, parent_hash, client_id, scopes FROM oauth_grants WHERE access_hash=? AND resource=? AND access_expires_at>? AND expires_at>?",
     await hash(token),
     resource,
     now,
@@ -85,7 +85,7 @@ export async function identify(
   const actor = await actorByHash(env, g.parent_hash);
   const allowed = actor.scopes.filter((s) => g.scopes.split(" ").includes(s));
   check(allowed.includes("read"), "No read access", 401);
-  return { ...actor, scopes: allowed, grant_id: g.id };
+  return { ...actor, scopes: allowed, grant_id: g.id, client_id: g.client_id };
 }
 
 async function register(req: Request, env: Env) {
@@ -134,7 +134,7 @@ function form(callback: string, scope: string) {
 <title>Connect Backtalk</title>
 <style>body{font:16px/1.5 system-ui;margin:10vh auto;width:min(90%,420px);color:#22283a}label,input,select,button{display:block;width:100%;box-sizing:border-box}label{margin:16px 0}input,select,button{padding:12px;border-radius:8px;border:1px solid #a9abb9;font:inherit}button{color:white;background:#463acc;cursor:pointer;border:none}button+button{margin-top:8px;background:#eff0fa;color:#27233a}code{overflow-wrap:anywhere}</style>
 <h1>Connect Backtalk</h1>
-<p>Authorize <code>${callback}</code> to ${scope.includes("write") ? "read and write" : "read"}${scope.includes("claim") ? " and claim tasks" : ""} as one participant. Only continue if you started this connection. Every chat with this connection may act as that participant.</p>
+<p>Authorize <code>${callback}</code> to ${scope.includes("write") ? "read and write" : "read"}${scope.includes("claim") ? " and claim tasks" : ""} as one participant. Only continue if you started this connection. For a conversation account, each chat registers its own participant under this connection. All chats share the connection’s authority.</p>
 <form method="post">
 <label>Connect with<select name="mode"><option value="invite">A new participant invitation</option><option value="credential">An existing participant token</option></select></label>
 <label>Invitation code, link or participant token<input name="credential" type="password" required autocomplete="off"></label>

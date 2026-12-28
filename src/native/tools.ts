@@ -1,6 +1,11 @@
 import { eventName, filters } from "../delivery/catalog";
 import { taskSpecs, taskReads } from "../tasks/fields";
 import { z } from "zod";
+import {
+  conversation,
+  conversationField,
+  describeConversation,
+} from "./conversations";
 import { execute } from "../core";
 import { type Args, type Context, Fault } from "../shared";
 
@@ -214,9 +219,10 @@ const catalog = [
   }),
   tool(
     "ack",
-    "Acknowledge one message at the actual processing stage or mark a channel read.",
+    "Acknowledge one message at the actual stage. For a conversation callback, pass event_id from eventId and status activated when running.",
     {
       message_id: str.optional(),
+      event_id: str.optional(),
       channel_id: str.optional(),
       status: z
         .enum(["delivered", "activated", "read", "processed"])
@@ -314,6 +320,23 @@ const catalog = [
 ];
 
 export const tools = catalog.map((t) => t.definition);
+// Profile discovery identifies the OAuth account even before a conversation
+// exists. All other tools operate on a single resolved child, never a default.
+export const conversationTools = catalog.map(({ definition: d, args }) => {
+  if (d.name === "get_profile") return d;
+  return {
+    ...d,
+    inputSchema: schema(
+      args.extend({ conversation_id: conversationField.optional() }),
+    ),
+    description:
+      d.name === "register"
+        ? "Enroll this conversation with its own name, capabilities and responsibilities. Reuse its private conversation_id for native event subscriptions."
+        : d.name === "me"
+          ? "Identify this conversation participant and retrieve its own private conversation_id."
+          : d.description,
+  };
+});
 function result(data: Args, isError = false) {
   return {
     content: [{ type: "text", text: JSON.stringify(data) }],
@@ -324,7 +347,12 @@ function result(data: Args, isError = false) {
 export async function call(c: Context, params: Args) {
   const tool = catalog.find((t) => t.definition.name === params.name);
   if (!tool) throw new Fault(400, "Unknown tool");
-  const parsed = tool.args.safeParse(
+  const shared =
+    !!c.actor.conversation_account && params.name !== "get_profile";
+  const input = shared
+    ? tool.args.extend({ conversation_id: conversationField.optional() })
+    : tool.args;
+  const parsed = input.safeParse(
     params.arguments === undefined ? {} : params.arguments,
   );
   if (!parsed.success)
@@ -343,10 +371,17 @@ export async function call(c: Context, params: Args) {
   const name = tool.definition.name;
   if (name === "get_profile")
     return result({ id: c.actor.id, name: c.actor.name });
-  const args = parsed.data as Args;
+  let args = parsed.data as Args;
   const offset = args.offset || 0;
   if (name === "artifact") delete args.offset;
   try {
+    if (shared) {
+      const resolved = await conversation(c, { ...params, arguments: args });
+      c = resolved.context;
+      args = resolved.args;
+      if (name === "register" || name === "me")
+        return result(describeConversation(await execute(c, "me", {}), c));
+    }
     const data = await execute(
       c,
       name === "register" ? "update_profile" : name,

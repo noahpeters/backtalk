@@ -18,7 +18,13 @@ import {
   verify,
 } from "./webhook";
 
-import { eventName, events, permitted, filters } from "./catalog";
+import {
+  eventName,
+  events,
+  conversationEvents,
+  permitted,
+  filters,
+} from "./catalog";
 import { position, replay, checkpoint, resume, parsePosition } from "./replay";
 const ttl = z.int().positive().nullable().optional();
 const options = z.strictObject({
@@ -206,7 +212,9 @@ export async function subscribe(
         actor.id,
         o.mode,
         JSON.stringify(o.filters),
-        actor.grant_id ? null : (actor.token_hash ?? null),
+        actor.grant_id && !actor.conversation_id
+          ? null
+          : (actor.token_hash ?? null),
         actor.grant_id ?? null,
         callback,
         verified,
@@ -297,7 +305,12 @@ export async function mcpEvent(
   try {
     check(actor.scopes.includes("read"), "Read scope required", 403);
     if (method === "events/list")
-      return { events: events.filter((e) => permitted(actor, e.name)) };
+      return {
+        events: (actor.conversation_account
+          ? conversationEvents
+          : events
+        ).filter((e) => permitted(actor, e.name)),
+      };
     check(actor.scopes.includes("write"), "Write scope required", 403);
     const p = parse(request, params);
     const args = {
