@@ -350,6 +350,7 @@ function Workspace({
         admin,
         write,
         observe: !write,
+        replaceToken: (value) => switchTo({ ...accounts[0], token: value }),
         token,
         api,
         refresh,

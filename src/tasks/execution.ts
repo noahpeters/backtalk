@@ -2,7 +2,9 @@ import { one, check, uid, Fault, type Context, type Args } from "../shared";
 import { save, guard, queue, task, validate, closed, admin } from "./storage";
 
 export const order = `CASE WHEN q.ordering='manual' THEN t.position ELSE CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END END,t.position,t.created_at,t.rowid`;
-const activeQueue = `SELECT 1 FROM tasks t LEFT JOIN task_projects tp ON tp.project_id=t.project_id LEFT JOIN task_queues q ON q.id=t.queue_id WHERE t.id=? AND t.paused=0 AND coalesce(tp.paused,0)=0 AND coalesce(q.paused,0)=0 AND coalesce(q.completed,0)=0`;
+const activeQueue = `SELECT 1 FROM tasks t LEFT JOIN task_projects tp ON tp.project_id=t.project_id LEFT JOIN task_queues q ON q.id=t.queue_id WHERE t.id=? AND t.paused=0 AND coalesce(tp.paused,0)=0 AND coalesce(q.paused,0)=0 AND coalesce(q.completed,0)=0
+ AND EXISTS(SELECT 1 FROM channels ch WHERE ch.id=t.channel_id AND ch.paused=0 AND ch.stopped=0 AND ch.archived=0)
+ AND NOT EXISTS(SELECT 1 FROM thread_controls x WHERE x.thread_id=t.thread_id AND (x.paused OR x.stopped))`;
 
 export async function claim(c: Context, a: Args): Promise<Args> {
   const { db, actor: p } = c;
@@ -72,6 +74,29 @@ export async function edit(c: Context, a: Args) {
   const t = await task(c, a.id);
   check(!closed(t), "Task is closed", 409);
   const manager = admin(c) || c.actor.id === t.creator_id;
+  if (t.paused && !admin(c)) {
+    // Only the participant who paused it, or a human administrator, can resume it.
+    const last = await one(
+      c.db,
+      "SELECT actor_id FROM task_history WHERE task_id=? AND revision=?",
+      t.id,
+      t.revision,
+    );
+    check(
+      last?.actor_id === c.actor.id && a.paused === false,
+      "Task held by another participant",
+      403,
+    );
+  }
+  if (t.queue_id && !admin(c)) {
+    const hold = await one(
+      c.db,
+      `SELECT 1 FROM task_queues WHERE id=? AND paused=2`,
+      t.queue_id,
+    );
+    check(!hold, "Queue held by administrator", 403);
+  }
+
   check(
     manager || c.actor.id === t.assignee_id,
     "Creator or assignee required",
@@ -209,7 +234,16 @@ export async function execution(c: Context, a: Args, expired = false) {
     recipients: string[] = [],
     type = "status",
     detail = a.detail;
-  const checks = expired ? [] : [guard(c, activeQueue, t.id)];
+  const checks = expired
+    ? []
+    : [
+        guard(c, activeQueue, t.id),
+        guard(
+          c,
+          "SELECT 1 FROM tasks WHERE execution_id=? AND lease_until>unixepoch('subsec')*1000",
+          a.execution_id,
+        ),
+      ];
   if (running) {
     const max = q?.lease_ms ?? 900000;
     t.lease_until = now + Math.min(a.lease_ms ?? max, max);
@@ -245,7 +279,7 @@ export async function execution(c: Context, a: Args, expired = false) {
       t.status = t.failures > (q?.retries ?? 2) ? "blocked" : "ready";
       if (t.status === "blocked") {
         type = "request";
-        recipients = [t.creator_id];
+        recipients = await escalation(c, t);
         detail =
           "Retry limit reached. Owner intervention required. " + (detail ?? "");
       }
@@ -332,4 +366,17 @@ export async function review(c: Context, a: Args) {
     extra,
     checks: [guard(c, activeQueue, t.id)],
   });
+}
+
+export async function escalation(c: Context, t: Args) {
+  // Do not notify a revoked creator or reveal private tasks to an administrator
+  // without channel access. The workspace audit still records the intervention.
+  const receiver = await one(
+    c.db,
+    `SELECT p.id FROM channel_members m JOIN participants p ON p.id=m.participant_id
+   WHERE m.channel_id=? AND p.revoked=0 AND (p.role='owner' OR p.id=?) ORDER BY p.role='owner' DESC LIMIT 1`,
+    t.channel_id,
+    t.creator_id,
+  );
+  return receiver ? [receiver.id] : [];
 }

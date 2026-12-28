@@ -23,7 +23,7 @@ export function Access({
   initialError?: string;
 }) {
   const [mode, setMode] = useState<"enroll" | "bootstrap" | "signin">(
-    invite ? "enroll" : "signin",
+    invite ? "enroll" : location.pathname === "/setup" ? "bootstrap" : "signin",
   );
   const [error, setError] = useState(initialError || "");
   const [busy, setBusy] = useState(false);
@@ -117,7 +117,7 @@ export function Access({
                   ? "Enter your participant token to open Backtalk."
                   : join
                     ? "Choose how others will see you in discussions."
-                    : "Use the bootstrap secret from your deployment to enroll as the owner."}
+                    : "In Cloudflare, open the Backtalk Worker’s Settings → Variables and Secrets. Set BOOTSTRAP_SECRET to a long random value, deploy, then enter it below."}
               </p>
               <form key={mode} className="stack" onSubmit={submit}>
                 {login ? (

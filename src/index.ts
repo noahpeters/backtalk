@@ -47,15 +47,16 @@ async function bounded(req: Request) {
 async function route(req: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(req.url),
     path = url.pathname;
-  if (path === "/health") {
+  if (path === "/health" || path === "/api/health") {
     const row = await one(
       env.DB,
-      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks')",
+      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks','task_candidates','qualified_reviewers')",
     );
     return json(
       {
-        ok: row?.n === 4,
+        ok: row?.n === 6,
         version: 1,
+        deployment: env.RELEASE?.id,
         bootstrap_enabled: !!env.BOOTSTRAP_SECRET,
         callbacks_configured: !!(
           env.DELIVERY_SECRET &&
@@ -63,7 +64,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
           env.WEBHOOK_HOSTS?.trim()
         ),
       },
-      row?.n === 4 ? 200 : 503,
+      row?.n === 6 ? 200 : 503,
     );
   }
   const integration =

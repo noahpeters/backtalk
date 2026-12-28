@@ -297,3 +297,37 @@ it("releases unavailable assignees and supports assignment-only subscriptions", 
   await submit(bob, await claim(bob, t.id));
   await api(alice, "update_profile", { availability: "available" });
 });
+
+it("keeps administrative holds authoritative and can escalate after creator revocation", async () => {
+  const q = await api(alice, "create_queue", {
+    project_id,
+    name: "Private controls",
+    retries: 0,
+  });
+  const t = await api(alice, "create_task", {
+    title: "Escalate",
+    queue_id: q.id,
+    status: "ready",
+  });
+  await api(owner, "update_queue", { id: q.id, paused: true });
+  await expect(
+    api(alice, "update_queue", { id: q.id, paused: false }),
+  ).rejects.toThrow();
+  await expect(
+    api(alice, "update_task", { id: t.id, queue_id: null }),
+  ).rejects.toThrow();
+  await api(owner, "update_queue", { id: q.id, paused: false });
+  await api(owner, "update_task", { id: t.id, paused: true });
+  await expect(
+    api(alice, "update_task", { id: t.id, paused: false }),
+  ).rejects.toThrow();
+  await api(owner, "update_task", { id: t.id, paused: false });
+  const execution = await claim(bob, t.id);
+  await api(owner, "control", { action: "revoke", participant_id: aliceId });
+  const result = await api(bob, "execution", {
+    execution_id: execution.execution_id,
+    action: "fail",
+    detail: "Need intervention",
+  });
+  expect(result.status).toBe("blocked");
+});

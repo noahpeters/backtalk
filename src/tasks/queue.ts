@@ -82,6 +82,7 @@ export async function manage(c: Context, action: string, a: Args) {
   else {
     const q = await queue(c, key);
     check(admin(c) || p.id === q.creator_id, "Queue owner required", 403);
+    check(admin(c) || q.paused !== 2, "Queue held by administrator", 403);
   }
   const fields = [
     "name",
@@ -96,6 +97,8 @@ export async function manage(c: Context, action: string, a: Args) {
     "paused",
     "completed",
   ].filter((k) => a[k] !== undefined);
+  // 0 runs, 1 is a queue-level pause and 2 an administrator hold.
+  if (a.paused && admin(c)) a.paused = 2;
   const values = fields.map((k) =>
     typeof a[k] === "boolean" ? Number(a[k]) : a[k],
   );
@@ -122,6 +125,7 @@ export async function manage(c: Context, action: string, a: Args) {
       "UPDATE task_queues SET " +
         changes.join(",") +
         " WHERE id=?" +
+        (admin(c) ? "" : " AND paused<>2") +
         (a.completed
           ? " AND NOT EXISTS(SELECT 1 FROM tasks t WHERE t.queue_id=task_queues.id AND t.status NOT IN ('completed','cancelled'))"
           : ""),

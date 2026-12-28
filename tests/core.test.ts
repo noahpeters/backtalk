@@ -193,3 +193,42 @@ it("atomically enforces thread budgets, pause, human intervention and final stop
   await api(a, "control", { channel_id: h, action: "resume" });
   await say("terminated", 409);
 });
+it("supports communication without claim authority, and rotates credentials without moving identity", async () => {
+  const agent = await join("communicator");
+  const t = await api(a, "create_task", {
+    title: "Scope check",
+    status: "ready",
+  });
+  await api(agent, "claim_task", { id: t.id }, 403);
+  const msg = await api(agent, "send", {
+    channel_id: h,
+    content: "Scope checked",
+  });
+  const replacement = await api(a, "rotate", {
+    participant_id: agent.participant.id,
+  });
+  await api(agent, "me", {}, 401);
+  const next = await api(replacement, "me");
+  expect(next.id).toBe(msg.sender_id);
+  expect(next.scopes).toEqual(["read", "write"]);
+  expect(next.token_hash).toBeUndefined();
+});
+it("escalates explicit repeated stalls, requires intervention and consumes invitations once", async () => {
+  const { invite } = await api(a, "invite");
+  await api(null, "enroll", { invite, name: "New" }, 201);
+  await api(null, "enroll", { invite, name: "Duplicate" }, 403);
+  const root = await api(a, "send", { channel_id: h, content: "Resolve this" });
+  await api(a, "policy", { stall_limit: 2 });
+  const input = {
+    channel_id: h,
+    reply_to: root.id,
+    content: "Cannot resolve",
+    payload: { disposition: "disagree" },
+  };
+  await api(b, "send", input);
+  await api(b, "send", input);
+  await api(b, "send", input, 409);
+  expect(
+    (await api(a, "audit")).items.some((i: Args) => i.action === "escalate"),
+  ).toBe(true);
+});

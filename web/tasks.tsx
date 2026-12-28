@@ -465,15 +465,18 @@ function TaskDetail({
           )}
         </div>
       )}
-      {write && t.status === "ready" && !t.paused && (
-        <button
-          type="button"
-          className="primary"
-          onClick={() => run("claim_task", { id: t.id })}
-        >
-          Claim task
-        </button>
-      )}
+      {write &&
+        me.scopes.includes("claim") &&
+        t.status === "ready" &&
+        !t.paused && (
+          <button
+            type="button"
+            className="primary"
+            onClick={() => run("claim_task", { id: t.id })}
+          >
+            Claim task
+          </button>
+        )}
       {write && claimed && t.status === "in_progress" && (
         <>
           <label>
@@ -804,15 +807,19 @@ export function Tasks() {
           </small>
           {write && (
             <>
-              <button className="soft" onClick={() => change("subscribe")}>
-                {queue.subscription ? "Subscription" : "Subscribe"}
-              </button>
-              <button
-                className="soft"
-                onClick={() => run("claim_task", { queue_id: queueId })}
-              >
-                Claim next
-              </button>
+              {me.scopes.includes("claim") && (
+                <>
+                  <button className="soft" onClick={() => change("subscribe")}>
+                    {queue.subscription ? "Subscription" : "Subscribe"}
+                  </button>
+                  <button
+                    className="soft"
+                    onClick={() => run("claim_task", { queue_id: queueId })}
+                  >
+                    Claim next
+                  </button>
+                </>
+              )}
               {(admin || queue.creator_id === me.id) && (
                 <>
                   <IconButton

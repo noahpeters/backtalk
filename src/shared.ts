@@ -1,4 +1,5 @@
 export interface Env {
+  RELEASE?: { id: string };
   DB: D1Database;
   FILES: R2Bucket;
   ASSETS: Fetcher;

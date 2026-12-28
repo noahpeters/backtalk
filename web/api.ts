@@ -4,6 +4,7 @@ type IdName = { id: string; name: string };
 export type Participant = IdName & {
   workspace_id: string;
   workspace_name: string;
+  credential_expires_at?: number;
   type: string;
   platform: string;
   role: string;
@@ -181,6 +182,7 @@ export async function request<T>(
   return data as T;
 }
 export type App = {
+  replaceToken: (value: string) => void;
   me: Participant;
   people: Participant[];
   projects: Group[];

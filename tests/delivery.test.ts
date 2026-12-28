@@ -1,3 +1,4 @@
+import { execute } from "../src/core";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { createHmac, randomBytes } from "node:crypto";
 import { fixture } from "./util";
@@ -67,7 +68,7 @@ beforeEach(async () => {
   requests = [];
   status = 204;
   vi.stubGlobal("fetch", async (destination: string, options: RequestInit) => {
-    expect(destination).toBe(url);
+    expect([url, url + "-second"]).toContain(destination);
     expect(options.redirect).toBe("manual");
     const headers = new Headers(options.headers),
       text = String(options.body);
@@ -335,4 +336,74 @@ it("batches signed callbacks, keeps durable filtered event feeds and honors over
   expect(quietUntil(23 * h, 21, 8)).toBe(32 * h);
   expect(quietUntil(h, 21, 8)).toBe(8 * h);
   expect(quietUntil(12 * h, 21, 8)).toBe(12 * h);
+});
+
+it("routes a direct question and its answer to different signed MCP callbacks without activating on ordinary discussion", async () => {
+  const pending: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil: (p: Promise<unknown>) => pending.push(p),
+  } as unknown as ExecutionContext;
+  const first = { ...owner, ctx },
+    second = { ...recipient, ctx };
+  const a = secret(),
+    b = secret();
+  const monitor = (actor: Context["actor"], address: string, key: string) =>
+    mcpEvent(f.env, actor, "events/subscribe", {
+      ...args(key),
+      arguments: { direct: true },
+      delivery: { mode: "webhook", url: address, secret: key },
+    });
+  await monitor(first.actor, url, a);
+  await monitor(second.actor, url + "-second", b);
+  const question = await execute(first, "direct", {
+    type: "question",
+    content: "Ready?",
+    recipients: [second.actor.id],
+    expects_response: true,
+  });
+  await Promise.all(pending.splice(0));
+  await drain();
+  const event = requests[2];
+  verifySignature(event, b);
+  expect(event.body.data).toMatchObject({
+    message_id: question.message.id,
+    participant_id: second.actor.id,
+  });
+  const msg = (
+    await execute(second, "history", { message_id: event.body.data.message_id })
+  ).items[0];
+  await execute(second, "ack", { message_id: msg.id, status: "activated" });
+  const answer = {
+    channel_id: msg.channel_id,
+    type: "answer",
+    content: "Yes",
+    reply_to: msg.id,
+    expects_response: false,
+    idempotency_key: "reply-" + msg.id,
+  };
+  const sent = await execute(second, "send", answer);
+  expect((await execute(second, "send", answer)).duplicate).toBe(true);
+  await execute(second, "ack", { message_id: msg.id, status: "processed" });
+  await Promise.all(pending.splice(0));
+  await drain();
+  verifySignature(requests[3], a);
+  expect(requests[3].body.data).toMatchObject({
+    message_id: sent.id,
+    thread_id: msg.id,
+    participant_id: first.actor.id,
+  });
+  await execute(first, "send", {
+    channel_id: msg.channel_id,
+    reply_to: sent.id,
+    content: "Filed.",
+  });
+  await Promise.all(pending.splice(0));
+  await drain();
+  expect(requests).toHaveLength(4);
+  const trace = (await execute(second, "diagnostics", { message_id: msg.id }))
+    .items[0];
+  expect(trace.delivered_at).toBeTruthy();
+  expect(trace.activated_at).toBeTruthy();
+  expect(trace.processed_at).toBeTruthy();
+  expect(trace.responded_at).toBeTruthy();
 });

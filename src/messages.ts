@@ -46,6 +46,7 @@ const defaults = {
   per_participant: 40,
   per_thread: 40,
   continuations: 12,
+  stall_limit: 3,
   cooldown_ms: 0,
 };
 export async function send(
@@ -255,6 +256,29 @@ export async function send(
         )
         .bind(now, parent.id, p.id),
     );
+  // Explicit machine feedback lets participants escalate without sending
+  // private context to a classifier. Owner replies reset the stalled count.
+  if (
+    p.role !== "owner" &&
+    ["disagree", "no_progress"].includes(String(input.payload.disposition))
+  ) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO thread_controls(thread_id,paused,stopped)
+   SELECT ?1,1,0 WHERE (SELECT COUNT(*) FROM messages m
+   WHERE m.thread_id=?1 AND json_extract(m.envelope,'$.payload.disposition') IN ('disagree','no_progress')
+   AND m.seq>coalesce((SELECT max(b.seq) FROM messages b JOIN participants o ON o.id=b.sender_id WHERE b.thread_id=?1 AND o.role='owner'),0))>=?2
+   ON CONFLICT(thread_id) DO UPDATE SET paused=1`,
+        )
+        .bind(thread, limits.stall_limit),
+      db
+        .prepare(
+          "INSERT INTO audit(workspace_id,participant_id,action,target,created_at) SELECT ?,?,'escalate',?,? WHERE changes()>0",
+        )
+        .bind(w, p.id, thread, now),
+    );
+  }
   if (depth >= limits.continuations && p.role !== "owner") {
     statements.push(
       db

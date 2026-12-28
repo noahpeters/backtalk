@@ -41,4 +41,6 @@ if (!url)
     "No workers.dev address in Wrangler output. Set BACKTALK_URL and run npm run smoke.",
   );
 process.argv[2] = url;
+const version = deployed.stdout.match(/Version ID:\s*([0-9a-f-]{36})/i)?.[1];
+if (version) process.env.EXPECTED_VERSION = version;
 await import("./smoke.mjs");

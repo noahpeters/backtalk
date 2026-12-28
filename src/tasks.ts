@@ -12,7 +12,14 @@ import {
 } from "./shared";
 import { taskSpecs } from "./tasks/fields";
 import { details, search, create, save, guard, task } from "./tasks/storage";
-import { claim, edit, execution, review, order } from "./tasks/execution";
+import {
+  claim,
+  edit,
+  execution,
+  review,
+  order,
+  escalation,
+} from "./tasks/execution";
 import { manage } from "./tasks/queue";
 export { taskActions, taskReads } from "./tasks/fields";
 
@@ -148,7 +155,14 @@ export async function recoverTasks(env: Env, ctx: ExecutionContext) {
         silent: !blocked,
         type: "request",
         detail: blocked ? "Unanswered offers require owner intervention." : "",
-        recipients: blocked ? [t.creator_id] : [],
+        recipients: blocked ? await escalation(c, t) : [],
+        extra: blocked
+          ? [
+              env.DB.prepare(
+                "INSERT INTO audit(workspace_id,participant_id,action,target,created_at) VALUES(?,?,'task.escalate',?,?)",
+              ).bind(t.workspace_id, c.actor.id, t.id, Date.now()),
+            ]
+          : [],
       });
     });
   const stale = await all(

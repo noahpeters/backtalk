@@ -799,6 +799,7 @@ export function PopupContent({ m }: { m: ModalState }) {
     modal,
     me,
     people,
+    replaceToken,
     channel,
     channels,
     write,
@@ -813,6 +814,7 @@ export function PopupContent({ m }: { m: ModalState }) {
   const [busy, setBusy] = useState(false);
   const [error, fail] = useState("");
   const [link, setLink] = useState("");
+  const [replacement, setReplacement] = useState("");
   const [expires, when] = useState("");
   const available = channels
     .filter((c) => c.joined && !c.archived && !c.stopped)
@@ -857,10 +859,15 @@ export function PopupContent({ m }: { m: ModalState }) {
       }
       const result = await api<{
         invite: string;
+        token: string;
         expires_at: number;
         id: string;
         channel_id: string;
       }>(action, body);
+      if (action === "rotate") {
+        setReplacement(result.token);
+        return;
+      }
       if (action === "invite") {
         setLink(
           location.origin + "/#invite=" + encodeURIComponent(result.invite),
@@ -1010,6 +1017,9 @@ export function PopupContent({ m }: { m: ModalState }) {
             Role
             <select name="role">
               <option value="member">Member</option>
+              <option value="communicator">
+                Communicator · no task claims
+              </option>
               <option value="observer">Observer · read only</option>
             </select>
           </label>
@@ -1128,6 +1138,25 @@ export function PopupContent({ m }: { m: ModalState }) {
               Message
             </button>
           )}
+          {admin && write && p.id !== me.id && (
+            <button
+              type="button"
+              className="soft"
+              onClick={() =>
+                modal({
+                  kind: "confirm",
+                  description:
+                    "Replace " +
+                    p.name +
+                    "’s token and disconnect their sessions",
+                  action: "rotate",
+                  body: { participant_id: p.id },
+                })
+              }
+            >
+              Replace token
+            </button>
+          )}
           {admin && p.id !== me.id && (
             <>
               <button
@@ -1208,6 +1237,29 @@ export function PopupContent({ m }: { m: ModalState }) {
                 />
               ))}
               {commit("Save profile")}
+              {admin && (
+                <>
+                  <small>
+                    Owner token expires {stamp(me.credential_expires_at || 0)}.
+                    Replace it before expiry.
+                  </small>
+                  <button
+                    type="button"
+                    className="soft"
+                    onClick={() =>
+                      modal({
+                        kind: "confirm",
+                        description:
+                          "Replace your owner token and disconnect all prior sessions",
+                        action: "rotate",
+                        body: { participant_id: me.id },
+                      })
+                    }
+                  >
+                    Replace my token
+                  </button>
+                </>
+              )}
             </>
           )}
         </>
@@ -1293,7 +1345,31 @@ export function PopupContent({ m }: { m: ModalState }) {
       body = m.item && <Detail item={m.item} submit={submit} />;
       break;
     case "confirm":
-      body = (
+      body = replacement ? (
+        <>
+          <p>
+            Save the replacement token in a password manager. Previous
+            credentials are invalid.
+          </p>
+          <textarea
+            readOnly
+            value={replacement}
+            aria-label="Replacement token"
+          />
+          <Copy value={replacement} />
+          <button
+            type="button"
+            className="primary"
+            onClick={() =>
+              m.body?.participant_id === me.id
+                ? replaceToken(replacement)
+                : modal(null)
+            }
+          >
+            I saved the token
+          </button>
+        </>
+      ) : (
         <>
           <p>{m.description}? This cannot be undone.</p>
           <button

@@ -23,7 +23,9 @@ export const scopes = (role: string) =>
     ? ["read", "write", "claim", "admin"]
     : role === "observer"
       ? ["read"]
-      : ["read", "write", "claim"];
+      : role === "communicator"
+        ? ["read", "write"]
+        : ["read", "write", "claim"];
 const types = z.enum([
   "human",
   "chatgpt_conversation",
@@ -75,7 +77,7 @@ export const list = (items: Args[], limit: number) => ({
 export async function actorByHash(env: Env, tokenHash: string) {
   const row = await one(
     env.DB,
-    "SELECT p.*,w.name workspace_name,w.paused workspace_paused,c.scopes,c.token_hash FROM credentials c JOIN participants p ON p.id=c.participant_id JOIN workspaces w ON w.id=p.workspace_id WHERE token_hash=? AND expires_at>? AND c.revoked=0 AND p.revoked=0",
+    "SELECT p.*,c.expires_at credential_expires_at,w.name workspace_name,w.paused workspace_paused,c.scopes,c.token_hash FROM credentials c JOIN participants p ON p.id=c.participant_id JOIN workspaces w ON w.id=p.workspace_id WHERE token_hash=? AND expires_at>? AND c.revoked=0 AND p.revoked=0",
     tokenHash,
     Date.now(),
   );
@@ -201,7 +203,13 @@ async function create(env: Env, a: Args, bootstrap: boolean) {
       )
       .bind(w, pid, now),
   );
-  await db.batch(batch);
+  try {
+    await db.batch(batch);
+  } catch (error) {
+    if (invite && String(error).includes("FOREIGN KEY constraint failed"))
+      check(false, "Invitation unavailable", 403);
+    throw error;
+  }
   return { token, participant: present(await authenticate(env, token), true) };
 }
 export async function bootstrap(env: Env, a: Args) {
@@ -369,6 +377,7 @@ export async function access(
           {
             ...rows[0],
             workspace_name: p.workspace_name,
+            credential_expires_at: p.credential_expires_at,
             workspace_paused: p.workspace_paused,
             scopes: p.scopes,
           },
@@ -433,7 +442,10 @@ export async function access(
         "INSERT INTO invitations(token_hash,workspace_id,role,channel_id,project_id,expires_at) VALUES(?,?,?,?,?,?)",
         await hash(invite),
         w,
-        z.enum(["member", "observer"]).default("member").parse(a.role),
+        z
+          .enum(["member", "communicator", "observer"])
+          .default("member")
+          .parse(a.role),
         a.channel_id ?? null,
         a.project_id ?? null,
         expires_at,
@@ -607,6 +619,7 @@ export async function access(
             per_participant: positive,
             per_thread: positive,
             continuations: positive,
+            stall_limit: positive,
             backlog_limit: positive,
             followup_limit: positive,
             cooldown_ms: z.number().int().nonnegative(),
