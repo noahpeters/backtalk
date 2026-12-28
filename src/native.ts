@@ -6,6 +6,12 @@ import { type Args, type Env, Fault } from "./shared";
 
 const modern = "2026-07-28";
 const versions = ["2025-11-25", "2025-06-18", "2025-03-26"];
+const discoveryMethods = new Set([
+  "initialize",
+  "server/discover",
+  "tools/list",
+  "events/list",
+]);
 const serverInfo = { name: "backtalk", version: "1.0.0" };
 const capabilities = { tools: {}, events: {} };
 const baseInstructions =
@@ -43,11 +49,39 @@ export async function native(
     return new Response(null, { status: 415 });
   const body = await request.json<Args>().catch(() => null);
   const id = body?.id ?? null;
-  const fail = (code: number, message: string, status = 200, data?: unknown) =>
-    Response.json(
+  const version = request.headers.get("MCP-Protocol-Version");
+  function logDiscovery(status: number, code: number | null, result?: Args) {
+    if (!env.MCP_DISCOVERY_LOG_UNTIL_MS || !discoveryMethods.has(body?.method))
+      return;
+    const until = Number(env.MCP_DISCOVERY_LOG_UNTIL_MS);
+    if (!Number.isSafeInteger(until) || until <= Date.now()) return;
+    // Only log known protocol values. Headers, request IDs and error details
+    // may contain arbitrary client data.
+    const protocol = result?.protocolVersion ?? version;
+    console.log({
+      event: "mcp_discovery",
+      method: body?.method,
+      protocol_version:
+        protocol === null || protocol === modern || versions.includes(protocol)
+          ? protocol
+          : "unsupported",
+      http_status: status,
+      rpc_error: code,
+      definition_count: result?.tools?.length ?? result?.events?.length ?? null,
+    });
+  }
+  const fail = (
+    code: number,
+    message: string,
+    status = 200,
+    data?: unknown,
+  ) => {
+    logDiscovery(status, code);
+    return Response.json(
       { id, jsonrpc: "2.0", error: { code, message, data } },
       { status, headers },
     );
+  };
   if (!body) return fail(-32700, "Parse error", 400);
   const { method, params = {} } = body;
   if (
@@ -58,7 +92,6 @@ export async function native(
     Array.isArray(params)
   )
     return fail(-32600, "Invalid request", 400);
-  const version = request.headers.get("MCP-Protocol-Version");
   const meta = params._meta?.["io.modelcontextprotocol/protocolVersion"];
   const isModern =
     version === modern || meta === modern || method === "server/discover";
@@ -80,8 +113,8 @@ export async function native(
     return new Response(null, { status: 202 });
   if (!["number", "string"].includes(typeof id))
     return fail(-32600, "Invalid request id", 400);
-  const ok = (result: Args) =>
-    Response.json(
+  const ok = (result: Args) => {
+    const response = Response.json(
       {
         id,
         jsonrpc: "2.0",
@@ -89,6 +122,9 @@ export async function native(
       },
       { headers },
     );
+    logDiscovery(response.status, null, result);
+    return response;
+  };
   const instructions = actor.conversation_account
     ? baseInstructions +
       " This is a shared account. get_profile identifies the account. Call register_conversation once per conversation, then me to check the acting participant. With no host session, include your own private conversation_id on every subsequent tool call. Always pass it in native event arguments. Never obtain it from another participant. On events compare data.participant_id to me.id before any action. Report activated with ack(message_id,event_id) from the event. Stop on any mismatch."

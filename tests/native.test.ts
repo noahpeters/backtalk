@@ -164,6 +164,88 @@ it("supports a real SDK client over stateless Streamable HTTP and authenticated 
   await client.close();
 });
 
+it("logs only authenticated discovery outcomes during the configured window", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const baseline = await (await rpc(owner, "tools/list")).json<Args>();
+    for (const until of ["invalid", "Infinity", String(Date.now() - 1)]) {
+      f.env.MCP_DISCOVERY_LOG_UNTIL_MS = until;
+      await rpc(owner, "events/list");
+    }
+    f.env.MCP_DISCOVERY_LOG_UNTIL_MS = String(Date.now() + 60_000);
+    const privateData = { _meta: { "openai/session": "private-session" } };
+    await rpc("invalid", "events/list");
+    await rpc(owner, "tools/call", { name: "get_profile", ...privateData });
+    await rpc(owner, "events/subscribe", privateData);
+    await rpc(owner, "unknown-private-method");
+    expect(log).not.toHaveBeenCalled();
+
+    const version = "2026-07-28";
+    const modern = {
+      _meta: { "io.modelcontextprotocol/protocolVersion": version },
+    };
+    const headers = {
+      "MCP-Protocol-Version": version,
+      "Mcp-Method": "server/discover",
+    };
+    await rpc(owner, "initialize", {
+      protocolVersion: "2025-06-18",
+      ...privateData,
+    });
+    await rpc(owner, "server/discover", modern, headers);
+    const list = await (
+      await rpc(owner, "tools/list", privateData)
+    ).json<Args>();
+    expect(list).toEqual(baseline);
+    const events = await (
+      await rpc(owner, "events/list", modern, {
+        ...headers,
+        "Mcp-Method": "events/list",
+      })
+    ).json<Args>();
+    expect(events.result.events.length).toBeGreaterThan(0);
+    const read = await exchange(
+      await code(owner, "credential", "Reader", "read"),
+    );
+    await rpc(read.access_token, "events/list");
+    await rpc(owner, "events/list", modern, headers);
+    await rpc(
+      owner,
+      "tools/list",
+      {},
+      { "MCP-Protocol-Version": "private-header" },
+    );
+    const entry = (
+      method: string,
+      protocol_version: string | null,
+      definition_count: number | null,
+      http_status = 200,
+      rpc_error: number | null = null,
+    ) => [
+      {
+        event: "mcp_discovery",
+        method,
+        protocol_version,
+        definition_count,
+        http_status,
+        rpc_error,
+      },
+    ];
+    // Exact values and keys: no request IDs, metadata, arguments or error text.
+    expect(log.mock.calls).toEqual([
+      entry("initialize", "2025-06-18", null),
+      entry("server/discover", version, null),
+      entry("tools/list", null, baseline.result.tools.length),
+      entry("events/list", version, events.result.events.length),
+      entry("events/list", null, 0),
+      entry("events/list", version, null, 400, -32020),
+      entry("tools/list", "unsupported", null, 400, -32022),
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("advertises MCP Events on both protocol paths, validates metadata, schema and Origin", async () => {
   const version = "2026-07-28";
   const meta = { "io.modelcontextprotocol/protocolVersion": version };

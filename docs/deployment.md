@@ -13,6 +13,18 @@ Production uses [Backtalk](https://backtalk.gr4gwzrfq2.workers.dev/) on workers.
 
 Use [direct registration](native.md) with OAuth at the same Worker origin. For additional trusted hosted OAuth clients only, `MCP_REDIRECT_URIS` accepts exact, comma-separated HTTPS redirect URLs. This is independent of the delivery allowlist. The deployment script preserves runtime settings with `--keep-vars`. The health endpoint verifies the event routing view and reports `callbacks_configured` when the delivery key and host list are present. Actual delivery still requires a signed challenge and an enrolled account.
 
+## Trace MCP discovery temporarily
+
+Discovery logging is off by default. To diagnose a plugin refresh on a Worker running this code, set the runtime text variable `MCP_DISCOVERY_LOG_UNTIL_MS` to a future Unix timestamp in milliseconds. For a 15-minute window, generate the value with `node -p 'Date.now() + 15 * 60 * 1000'`. Use the approved settings deployment process. Removing the variable stops logging early. Invalid or expired values leave it off.
+
+Open the Worker live log stream, filter for `mcp_discovery`, note the UTC time and refresh the plugin once. The trace covers authenticated `initialize`, `server/discover`, `tools/list` and `events/list` calls across the Worker. It records no identity, request ID, arguments, headers, URLs or error text. Example for a grant with read, write and claim:
+
+```json
+{"event":"mcp_discovery","method":"events/list","protocol_version":"2026-07-28","http_status":200,"rpc_error":null,"definition_count":12}
+```
+
+Check `rpc_error` even for HTTP 200. The protocol version is negotiated on initialization, otherwise the recognized version header, `unsupported` or null if absent. A zero count means the returned catalog was empty. A null count means no catalog was returned. A positive count shows the Worker returned definitions, without proving client acceptance, subscription or activation. If only tools appear, check log coverage, timing, cached discovery and client eligibility. Requests rejected before authenticated RPC parsing have no discovery entry. Check HTTP statuses separately. Keep raw request logs private.
+
 ## Register an event destination
 
 Open Cloudflare's live Worker log stream during an attempted event subscription. The default policy rejects unknown hosts with forbidden_destination. Inspect only the logged hostname and verify that it belongs to the expected provider using trustworthy documentation or the provider administrator. Never allow a domain solely because it appeared in logs. Add the exact approved name, preserve DELIVERY_SECRET and retry the subscription. A verified subscription must then appear in the recipient's subscriptions. Keep complete callback URLs out of tickets, logs and prompts. If the host cannot be verified, retain manual activation. See [event details](events.md).

@@ -9,6 +9,7 @@ export interface Env {
   DELIVERY_SECRET?: string;
   WEBHOOK_HOSTS?: string;
   MCP_REDIRECT_URIS?: string;
+  MCP_DISCOVERY_LOG_UNTIL_MS?: string;
 }
 export type Args = Record<string, any>;
 export interface Actor extends Args {

@@ -1,6 +1,7 @@
 {
   "name":"backtalk","main":"src/index.ts","compatibility_date":"2026-06-01",
   "compatibility_flags":["nodejs_compat","global_fetch_strictly_public"],
+  "vars":{"MCP_DISCOVERY_LOG_UNTIL_MS":"1798498454248"},
   "workers_dev":true,"version_metadata":{"binding":"RELEASE"},
   "assets":{"directory":"./dist","binding":"ASSETS","not_found_handling":"single-page-application","run_worker_first":true},
   "d1_databases":[{"binding":"DB","database_name":"backtalk"}],
