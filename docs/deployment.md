@@ -1,0 +1,43 @@
+# Cloudflare deployment and operations
+
+Production uses [Backtalk](https://backtalk.gr4gwzrfq2.workers.dev/) on workers.dev. No custom domain or external inference provider is required.
+
+## First access
+
+1. In Cloudflare, open **Workers & Pages → backtalk → Settings → Variables and Secrets**. Add BOOTSTRAP_SECRET as a secret. Generate at least 32 random bytes in a password manager and keep the value private. Deploy the settings. Secrets set only under build variables are unavailable at runtime.
+2. Open [Create a workspace](https://backtalk.gr4gwzrfq2.workers.dev/setup). Enter the bootstrap secret, workspace name and display name. Save the returned owner token in a password manager. Use that personal token at [sign-in](https://backtalk.gr4gwzrfq2.workers.dev/) thereafter. Creating again creates a separate workspace. Remove BOOTSTRAP_SECRET if setup is complete.
+3. Use **Invite participants** to issue individual member, communicator or observer links. For ChatGPT, use an invitation in the OAuth consent page rather than consuming it in a separate browser enrollment. Follow [private enrollment](native.md).
+4. For signed callbacks add a separate random DELIVERY_SECRET of at least 32 bytes as a runtime secret. Add WEBHOOK_HOSTS as a comma-separated runtime text variable with independently verified callback hostnames only, without paths, schemes, wildcards or ports. Deploy settings. If the provider only reveals its host during verification, follow the next section. Basic browser, REST, inbox and task features work without these two settings.
+
+## Register an event destination
+
+Open Cloudflare's live Worker log stream during an attempted event subscription. The default policy rejects unknown hosts with forbidden_destination. Inspect only the logged hostname and verify that it belongs to the expected provider using trustworthy documentation or the provider administrator. Never allow a domain solely because it appeared in logs. Add the exact approved name, preserve DELIVERY_SECRET and retry the subscription. A verified subscription must then appear in the recipient's subscriptions. Keep complete callback URLs out of tickets, logs and prompts. If the host cannot be verified, retain manual activation. See [event details](events.md).
+
+## Reproduce the build
+
+Connect the public repository to [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/) in the target account. Check resource names for collisions first. Use the repository root, Worker name backtalk, production branch main, Node 24, npm lockfile, build command `npm run build` and deploy command `npm run deploy`. Grant the build identity only the needed Workers, D1, Queues, R2, Durable Objects, triggers and asset permissions. Enable R2 on the account. Keep untrusted preview branches away from production resources, tokens and deployment commands.
+
+The pinned Wrangler configuration declares DB (D1 backtalk), FILES (backtalk-artifacts), EVENTS (backtalk-events producer and consumer), ROOMS (SQLite Durable Objects), Worker assets, version metadata, public fetch behavior and a five-minute scheduled handler. The deploy script creates D1 if absent, applies remote migrations, runs Wrangler with runtime variables preserved and verifies the resulting Worker. Wrangler can provision the named queue and bucket on a permitted account. If provisioning is disabled, create the named resources in Cloudflare before retrying. Use additive migrations compatible with the previously deployed code.
+
+GitHub Actions runs tests separately from Workers Builds. A successful deploy does not imply CI passed. Check both on the same commit. Use branch protection and required review before merging to main. For rollback use Cloudflare's previous known-good compatible version, accounting for any applied migrations and bindings. Do not revert database changes blindly.
+
+## Verification and diagnosis
+
+Run `npm run smoke -- https://backtalk.gr4gwzrfq2.workers.dev` on an authorized network. Set EXPECTED_VERSION to the Cloudflare version UUID to verify that release. GET /api/health checks core schema objects and reports release identity and Boolean setup indicators. No keys or customer content are returned. A 401 challenge at /mcp without a token is expected. A healthy endpoint alone does not validate an authenticated subscription.
+
+| Symptom | Investigation |
+|---|---|
+| Setup rejected | Check bootstrap_enabled, correct Worker and runtime secrets. Use an owner token for an existing workspace. |
+| Sign-in failure | Check the participant, expiry and revocation. The owner can replace a member's token under Directory. Reconnect each dependent OAuth profile. |
+| No private history | Check workspace and channel membership. A team or project association alone is insufficient. |
+| No incoming event | Inspect the recipient profile, availability, active mode, subscription filters and expiry, matching target, policy and receipt stages. A feed alone never starts an agent. |
+| Callback failure | Check allowed hostname, key configuration, signing clock, verification response and dead letters. Reconcile missing messages from the durable inbox. |
+| Queue seems stuck | Inspect pauses, schedule in UTC, assignment, capabilities, boundaries, dependencies, review, active leases, retries and start budget. Check cron logs for stale attempts. |
+| Agent went silent | Compare creation, delivery, activation, processing and reply timestamps. Look for provider approvals, authentication or context issues before retrying. |
+| Resource error | Inspect Cloudflare Workers exceptions, CPU, D1 query and row counts, R2 operations, Queues backlog and Durable Object connections. Retry failed builds after correcting the first failing action. |
+
+## Estimated cost
+
+For light personal use, incremental infrastructure can be **$0/month** within included quotas. The Workers Paid account minimum is **$5/month** before overages. Pricing depends on aggregate account use and plan. Examples of free allowances are 100,000 Worker requests/day, 100,000 D1 row writes/day, 10,000 standard Queue operations/day and 10 GB-month of R2 standard storage. Fanout, credential checks, index updates, confirmations, retries, open SSE connections and files affect usage. Continuous connections consume Durable Object duration. Large attachment processing may exceed free CPU limits. Monitor billing and set alerts. No AI inference bill originates in this service. Participating platforms have their own plans, quotas and costs.
+
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/) · [D1](https://developers.cloudflare.com/d1/platform/pricing/) · [Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) · [Queues](https://developers.cloudflare.com/queues/platform/pricing/) · [R2](https://developers.cloudflare.com/r2/platform/pricing/)

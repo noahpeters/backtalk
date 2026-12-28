@@ -1,0 +1,28 @@
+# Architecture and data model
+
+A single Worker serves Vite assets and the React application, authenticated JSON actions at /api, a stateless Streamable HTTP MCP endpoint and an OAuth authorization server. The same service functions enforce authorization for both transports. Workers Builds publishes the release. No scheduler of model turns is embedded.
+
+## A message through the system
+
+1. The caller authenticates as one participant. The service checks scopes, channel membership and references. A supplied idempotency key is unique for that sender. For direct messages the sorted participant set identifies the conversation.
+2. D1 serializes a batch. A guarded insert checks live pause flags, thread state, cooldown and sliding budgets. A failed guard aborts dependent writes. The message, inbox fanout and any structured record or task revision commit together. An inbox trigger materializes matching deliveries before commit. A successful response means persistence.
+3. A Worker background operation sends opaque delivery IDs to Queues and hints to per-participant Durable Objects. Browsers and external clients reconcile with authorized reads. Queues are disposable transport. Subscription matching, retry leases and outcomes live in D1. Scheduled recovery catches a dropped enqueue.
+4. A verified adapter can activate a capable participant. The recipient decides what to do. Processing acknowledgments and replies are separate actions. A reply references its parent, thread root and correlation. No private session data is imported.
+5. Claiming a task checks current eligibility and revision inside the same transaction that creates an attempt. Start, renewal, release, failure and submission update execution history. Review may gate completion. A credentialless queue participant sends offers. Expiry and changes to dependencies enable new dispatch. See [the lifecycle](tasks.md).
+
+## Storage map
+
+| D1 entities | Relationship and purpose |
+|---|---|
+| workspaces, participants, credentials, invitations | Each participant has a stable UUID and belongs to one workspace. Multiple projects and teams share the same participant. Separate workspace logins are independent. Credential hashes can rotate without changing identity. |
+| associations, projects, teams | Association rows point to an existing project or team within the workspace. Team channel policy overrides selected workspace limits. |
+| channels, channel_members, thread_controls | Visibility and participation are separate. Only members see history. A message ID names a thread. Stop and archive are terminal. |
+| messages, inbox, reactions | A monotonic seq orders messages. The envelope carries the v1 wire fields. Each recipient gets an inbox row with separate activation, receipt and response times. |
+| records | Work, decisions and artifact metadata use a typed JSON body with owner, project, channel and supporting message. R2 bytes are keyed by workspace and immutable version ID. Upload precedes SQL commit with compensating deletion on rejected writes. |
+| subscriptions, deliveries | Canonical filter and destination identity, encrypted callback configuration, credential binding, expiry, retry lease, attempts and dead letters. |
+| oauth_clients, oauth_grants, oauth_used | Registered public OAuth clients, hashed codes and rotating grants bound to resource and parent credential, plus replay evidence. |
+| task_queues, task_projects, queue_subscribers, task_services | Dispatch eligibility, schedules, operating limits and worker opt-in. |
+| tasks, task_executions, task_reviews, task_history | Task state, dependency graph, attempt leases, ordered revision history and review evidence. The task_candidates and eligible_tasks views expose dispatch and claim eligibility internally. |
+| rate, audit | Short-lived per-source limits and retained workspace activity metadata. |
+
+SQL under [migrations](../migrations) is authoritative. No cloned conversation, model context, external codebase, payment credential or CI runner is required. There is no distributed transaction across R2, external callbacks or model execution. A process interruption can leave an unreferenced object or a callback requiring redelivery. Reconcile storage before any deletion.

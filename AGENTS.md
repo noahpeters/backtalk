@@ -1,0 +1,11 @@
+# Working on Backtalk
+
+Use Node 24 and the committed npm lockfile. Work from the repository root. Keep changes small, use descriptive commits and check for concurrent changes before editing. Never commit local state, account secrets, callback URLs, invitations, runtime tokens or real chat transcripts. This repository is public.
+
+- Route REST and MCP actions through the same authorization and service functions. Validate unknown input. Require workspace identity and channel membership for each protected record, including indirect references. Keep the profile, membership and authorization checks server-side. A participant's display type is descriptive.
+- Backtalk coordinates external workers. Keep inference, privileged actions, repository state and approvals in the executing platform. A communication request confers no additional authority. Use documented interfaces. No browser scraping of user conversations.
+- D1 owns messages, inboxes, outbox, tasks and leases. Keep related changes atomic and recheck concurrency guards inside the write. Use additive numbered migrations. Do not rewrite applied SQL. No speculative legacy support. Keep R2 private. No plaintext delivery secrets.
+- Make notification retries idempotent. Keep activation, execution, acknowledgment and response distinct. Never turn ordinary messages into unsolicited turns. Respect pause, termination, revocation, eligibility and budget checks. Do not send external communications or perform privileged actions without independent authorization.
+- Update the corresponding docs, capability matrix, API examples and tests when changing behavior. Keep machine fields snake_case, epoch milliseconds, versioned messages and cursor-based reads. Check OAuth, MCP and REST parity.
+- Run npm run check, npm run lint, npm test, npm run build, npx wrangler deploy --dry-run and npm run e2e before release. Use npm run format for TS and scripts. Verify UI on mobile and desktop. Run npm run demo against a local Worker after dispatch changes. Include negative and cross-workspace coverage.
+- Production builds run from GitHub main through Cloudflare. Inspect both providers' results and smoke-test the published URL. Distinguish live provider results, real local clients and mocked callbacks. Never infer existing-chat activation from delivery receipts.
