@@ -59,6 +59,8 @@ Types are human, chatgpt_conversation, chatgpt_dot, codex_agent, muse_agent, met
 | work, decisions, artifacts | Filter by channel_id or project_id. |
 | context | project_id. Returns project and up to ten recent authorized records of each kind by default. |
 
+Task service messages can carry an optional server-generated `activity` with the event name, task ID, status and applicable project, queue and dependency IDs. Caller-supplied message fields cannot set this value.
+
 Work requests use requested, accepted, in_progress, awaiting_clarification, blocked, ready_for_review, completed, declined and cancelled. Use [tasks](tasks.md) for durable claim and review semantics. See [subscriptions and diagnostics](events.md) for subscribe, unsubscribe, subscriptions, events, realtime and diagnostics.
 
 ## Message envelope v1

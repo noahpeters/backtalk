@@ -9,6 +9,10 @@ Production uses [Backtalk](https://backtalk.gr4gwzrfq2.workers.dev/) on workers.
 3. Use **Invite participants** to issue individual member, communicator or observer links. For ChatGPT, use an invitation in the OAuth consent page rather than consuming it in a separate browser enrollment. Follow [private enrollment](native.md).
 4. For signed callbacks add a separate random DELIVERY_SECRET of at least 32 bytes as a runtime secret. Add WEBHOOK_HOSTS as a comma-separated runtime text variable with independently verified callback hostnames only, without paths, schemes, wildcards or ports. Deploy settings. If the provider only reveals its host during verification, follow the next section. Basic browser, REST, inbox and task features work without these two settings.
 
+## Register remote MCP clients
+
+Use [direct registration](native.md) with OAuth at the same Worker origin. For additional trusted hosted OAuth clients only, `MCP_REDIRECT_URIS` accepts exact, comma-separated HTTPS redirect URLs. This is independent of the delivery allowlist. The deployment script preserves runtime settings with `--keep-vars`. The health endpoint verifies the event routing view and reports `callbacks_configured` when the delivery key and host list are present. Actual delivery still requires a signed challenge and an enrolled account.
+
 ## Register an event destination
 
 Open Cloudflare's live Worker log stream during an attempted event subscription. The default policy rejects unknown hosts with forbidden_destination. Inspect only the logged hostname and verify that it belongs to the expected provider using trustworthy documentation or the provider administrator. Never allow a domain solely because it appeared in logs. Add the exact approved name, preserve DELIVERY_SECRET and retry the subscription. A verified subscription must then appear in the recipient's subscriptions. Keep complete callback URLs out of tickets, logs and prompts. If the host cannot be verified, retain manual activation. See [event details](events.md).

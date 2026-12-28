@@ -194,3 +194,104 @@ test("channel handoff, artifact download, decisions and safe rendering", async (
   await dialog.getByRole("button", { name: "Record decision" }).click();
   await expect(page.getByText("Time to ship")).toBeVisible();
 });
+
+test("direct MCP instructions and credential-free OAuth discovery", async ({
+  page,
+}) => {
+  await workspace(page);
+  await button(page, "Integrations").click();
+  const dialog = page.getByRole("dialog");
+  const endpoint = new URL("/mcp", page.url()).href;
+  await expect(dialog.getByLabel("Remote MCP endpoint")).toHaveValue(endpoint);
+  const discovery = page.waitForRequest(
+    "**/.well-known/oauth-protected-resource/mcp",
+  );
+  await button(page, "Check OAuth discovery").click();
+  expect(Boolean((await discovery).headers()["authorization"])).toBe(false);
+  await expect(dialog.getByRole("status")).toContainText(
+    "OAuth metadata matches this endpoint",
+  );
+  await expect(
+    dialog.getByText("Plugins → + → Add custom MCP server"),
+  ).toBeVisible();
+  await expect(dialog.getByText(/No separate package/)).toBeVisible();
+  await button(page, "Codex").click();
+  await expect(dialog.locator("pre")).toContainText(
+    "codex mcp add backtalk --url " + endpoint,
+  );
+  await button(page, "Other clients").click();
+  await expect(dialog.getByText(/Streamable HTTP server/)).toBeVisible();
+  await dialog.getByText("Set up native MCP Events").click();
+  await expect(
+    dialog.locator("li code").filter({ hasText: "task.assigned" }),
+  ).toBeVisible();
+  await capture(page, "mcp-connection");
+});
+
+test("named inbox feed, refresh and delivery diagnostics", async ({ page }) => {
+  await workspace(page);
+  await button(page, "Integrations").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Create an inbox feed or webhook").click();
+  await expect(dialog.getByText(/cannot wake a conversation/)).toBeVisible();
+  await dialog
+    .getByRole("combobox", { name: "Event name" })
+    .selectOption("task.assigned");
+  await button(page, "Subscribe").click();
+  const feed = dialog.getByRole("article");
+  await expect(feed).toContainText("API inbox feed");
+  await expect(feed).toContainText("task.assigned");
+  await expect(feed).toContainText("Active");
+  await button(page, "Refresh list").click();
+  await expect(feed).toContainText("task.assigned");
+  await button(page, "Unsubscribe").click();
+  await expect(
+    dialog.getByText("No subscriptions yet for this participant."),
+  ).toBeVisible();
+  await button(page, "Inspect delivery receipts").click();
+  await expect(
+    page.getByRole("heading", { name: "Delivery", exact: true }),
+  ).toBeVisible();
+});
+
+test("native subscription display fixture on mobile hides callback details", async ({
+  page,
+}) => {
+  await workspace(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Browser presentation fixture only. Real endpoint subscription is covered by Worker tests.
+  await page.route("**/api/subscriptions", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            id: "sub_fixture",
+            mode: "mcp_events",
+            event_name: "message.direct",
+            active: true,
+            expires_at: Date.now() + 3600000,
+            verified_at: Date.now() - 60000,
+            filters: { direct: true, secret: "concealed-filter" },
+            callback: "https://hidden.invalid/private-callback",
+            secret: "concealed-secret",
+          },
+        ],
+      },
+    }),
+  );
+  await button(page, "Open sidebar").click();
+  await button(page, "Integrations").click();
+  const dialog = page.getByRole("dialog");
+  const native = dialog.getByRole("article");
+  await expect(native).toContainText("Native MCP Events");
+  await expect(native).toContainText("message.direct");
+  await expect(native).toContainText("Client refresh due");
+  await expect(native).toContainText("Callback verified");
+  await expect(native).toContainText("Active");
+  await expect(dialog).not.toContainText(/concealed|hidden\.invalid/);
+  await expect(dialog.locator("input[type=password]")).toHaveCount(0);
+  await capture(page, "mcp-subscriptions-mobile");
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+});

@@ -13,6 +13,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   UserPlus,
   Users,
@@ -258,6 +259,7 @@ type Receipt = {
   deliveries: {
     id: string;
     mode: string;
+    event_name: string;
     status: string;
     attempts: number;
     error?: string;
@@ -321,7 +323,12 @@ export function Diagnostics() {
           </dl>
           {r.deliveries?.map((d) => (
             <p key={d.id}>
-              {d.mode} · {d.status} · {d.attempts} attempts {d.error}{" "}
+              <code>{d.event_name}</code> · {human(d.mode)} · {d.status} ·{" "}
+              {d.attempts} attempts{" "}
+              {d.error &&
+                (/^[a-z_0-9]{1,64}$/.test(d.error)
+                  ? d.error
+                  : "Delivery failed")}{" "}
               {d.next_at && " · Next " + stamp(d.next_at)}
             </p>
           ))}
@@ -364,6 +371,7 @@ export function Field({
         <input
           name={name}
           type={type}
+          autoComplete={type === "password" ? "off" : undefined}
           defaultValue={value}
           required={required}
         />
@@ -631,49 +639,308 @@ function Detail({ item, submit }: { item: RecordItem; submit: Submit }) {
     </>
   );
 }
+type EventName =
+  (typeof import("../src/delivery/catalog").eventName.options)[number];
+const requiredScope: Record<EventName, "write" | "claim"> = {
+  "message.created": "write",
+  "message.direct": "write",
+  "message.mentioned": "write",
+  "message.reply": "write",
+  "task.available": "claim",
+  "task.assigned": "claim",
+  "dependency.completed": "claim",
+  "review.requested": "write",
+  "review.result": "write",
+  "task.completed": "write",
+  "task.blocked": "write",
+  "work.requested": "write",
+};
+const eventNames = Object.keys(requiredScope) as EventName[];
 type Sub = {
   id: string;
-  mode: string;
+  mode: "mcp_events" | "webhook" | "inbox";
+  event_name: string;
   filters: Body;
-  expires_at: number;
+  expires_at: number | null;
+  verified_at: number | null;
   active: boolean;
+  batch_minutes: number;
+  quiet_start: number | null;
+  quiet_end: number | null;
 };
-function Integrations({ submit }: { submit: Submit }) {
+
+function DiscoveryCheck({ endpoint }: { endpoint: string }) {
+  const [result, setResult] = useState<"ready" | "checking" | "ok" | "failed">(
+    "ready",
+  );
+  async function check() {
+    setResult("checking");
+    try {
+      const read = async (path: string) => {
+        const response = await fetch(path, {
+          credentials: "omit",
+          redirect: "error",
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!response.ok) throw new Error();
+        return (await response.json()) as Body;
+      };
+      const [resource, issuer] = await Promise.all([
+        read("/.well-known/oauth-protected-resource/mcp"),
+        read("/.well-known/oauth-authorization-server"),
+      ]);
+      const ok =
+        resource.resource === endpoint &&
+        Array.isArray(resource.authorization_servers) &&
+        resource.authorization_servers.includes(location.origin) &&
+        issuer.issuer === location.origin &&
+        issuer.authorization_endpoint ===
+          location.origin + "/oauth/authorize" &&
+        issuer.token_endpoint === location.origin + "/oauth/token" &&
+        issuer.registration_endpoint === location.origin + "/oauth/register" &&
+        Array.isArray(issuer.code_challenge_methods_supported) &&
+        issuer.code_challenge_methods_supported.includes("S256");
+      setResult(ok ? "ok" : "failed");
+    } catch {
+      setResult("failed");
+    }
+  }
+  return (
+    <div>
+      <button
+        type="button"
+        className="link"
+        disabled={result === "checking"}
+        onClick={check}
+      >
+        <Activity />
+        Check OAuth discovery
+      </button>
+      <small role="status">
+        {result === "ok"
+          ? "OAuth metadata matches this endpoint. Confirm login separately in your client."
+          : result === "failed"
+            ? "Cannot verify OAuth metadata. Check the Worker origin and deployment."
+            : result === "checking"
+              ? "Checking public metadata…"
+              : ""}
+      </small>
+    </div>
+  );
+}
+
+function Registration() {
+  const [client, choose] = useState("chatgpt");
+  const endpoint = location.origin + "/mcp";
+  const commands = [
+    "codex mcp add backtalk --url " + endpoint,
+    "codex mcp login backtalk",
+    "codex mcp list",
+  ].join("\n");
+  return (
+    <section className="mcp-setup stack" aria-label="Direct MCP connection">
+      <div className="endpoint">
+        <label>
+          Remote MCP endpoint
+          <input
+            readOnly
+            value={endpoint}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+        </label>
+        <Copy label="Copy URL" value={endpoint} />
+      </div>
+      {location.protocol !== "https:" && (
+        <small>
+          Local preview only. Remote clients need a publicly reachable HTTPS
+          endpoint.
+        </small>
+      )}
+      <DiscoveryCheck endpoint={endpoint} />
+      <div className="choices" role="group" aria-label="Client instructions">
+        {[
+          ["chatgpt", "ChatGPT"],
+          ["codex", "Codex"],
+          ["other", "Other clients"],
+        ].map(([id, name]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={client === id}
+            onClick={() => choose(id)}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      {client === "chatgpt" ? (
+        <ol>
+          <li>
+            In ChatGPT, open{" "}
+            <strong>Plugins → + → Add custom MCP server</strong> if your
+            workspace permits it.
+          </li>
+          <li>
+            Enter Backtalk and the URL above. Choose OAuth and dynamic
+            registration. Save the private connection directly. No separate
+            package is needed.
+          </li>
+          <li>
+            Use a distinct invitation for each participant on the Backtalk
+            consent page. In the original chat, select its connection and verify{" "}
+            <code>get_profile</code>.
+          </li>
+        </ol>
+      ) : client === "codex" ? (
+        <div>
+          <pre>{commands}</pre>
+          <Copy label="Copy commands" value={commands} />
+          <p>
+            Authorize a dedicated Codex agent in your browser. In Codex, verify{" "}
+            <code>get_profile</code> before requesting work. A connection alone
+            does not start background execution.
+          </p>
+        </div>
+      ) : (
+        <p>
+          Add the URL as a Streamable HTTP server. Use OAuth with PKCE and a
+          supported redirect. For a bearer-only client, store a dedicated
+          participant token in its secret manager. Verify{" "}
+          <code>get_profile</code>.
+        </p>
+      )}
+      <small>
+        Never grant an agent your owner identity. Keep credentials and
+        invitations out of prompts.
+      </small>
+      <details>
+        <summary>Set up native MCP Events</summary>
+        <p>
+          In a client with event monitoring, select a narrow event and filters.
+          For ChatGPT, ask the original conversation to monitor{" "}
+          <code>message.direct</code> using a cloud task if supported. The
+          client registers and renews the subscription.
+        </p>
+        <p>
+          Check the same participant’s subscriptions below or call{" "}
+          <code>subscriptions</code> in that client. Confirm execution in the
+          original conversation.
+        </p>
+        <ul>
+          {eventNames.map((name) => (
+            <li key={name}>
+              <code>{name}</code>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </section>
+  );
+}
+
+// Render known fields only. Callback addresses, secrets and raw payloads
+// never belong in a subscription diagnostic.
+function Subscription({ item: s, submit }: { item: Sub; submit: Submit }) {
   const { write, channels, label } = useApp();
-  const { items, next, more } = usePage<Sub>("subscriptions");
+  const native = s.mode === "mcp_events";
+  const channel = channels.find((c) => c.id === s.filters.channel_id);
+  const metadata = [
+    s.filters.direct && "Direct messages",
+    s.filters.mentions && "Mentions",
+    channel && label(channel),
+    s.filters.thread_id && "Specific thread",
+    s.filters.project_id && "Specific project",
+    s.filters.task_id && "Specific task",
+    s.filters.queue_id && "Specific queue",
+    Array.isArray(s.filters.types) && s.filters.types.join(", "),
+    Array.isArray(s.filters.expertise) && "Expertise filter",
+    s.batch_minutes > 0 && "Batched every " + s.batch_minutes + " min",
+    s.quiet_start != null &&
+      s.quiet_end != null &&
+      "Quiet " + s.quiet_start + "–" + s.quiet_end + " UTC",
+  ].filter(Boolean);
+  const mode = native
+    ? "Native MCP Events"
+    : s.mode === "webhook"
+      ? "Signed webhook"
+      : "API inbox feed";
+  return (
+    <article className="subscription">
+      <div className="row">
+        <strong>{mode}</strong>
+        <span className={s.active ? "tag" : "tag warm"}>
+          {s.active ? "Active" : "Inactive"}
+        </span>
+      </div>
+      <code>{s.event_name}</code>
+      {metadata.length > 0 && <small>{metadata.join(" · ")}</small>}
+      {s.verified_at != null && (
+        <small>Callback verified {stamp(s.verified_at)}</small>
+      )}
+      <small>
+        {s.expires_at
+          ? (native && s.expires_at > Date.now()
+              ? "Client refresh due "
+              : s.expires_at <= Date.now()
+                ? "Expired "
+                : "Expires ") + stamp(s.expires_at)
+          : "No expiration"}
+      </small>
+      {native && (
+        <small>
+          Stop monitoring in your client too, to prevent automatic renewal.
+        </small>
+      )}
+      {write && (
+        <button
+          type="button"
+          className="danger"
+          onClick={() => submit("unsubscribe", { id: s.id })}
+        >
+          Unsubscribe
+        </button>
+      )}
+    </article>
+  );
+}
+function Integrations({ submit }: { submit: Submit }) {
+  const { write, channels, label, refresh, me, open } = useApp();
+  const { items, next, more, busy } = usePage<Sub>("subscriptions");
   const [webhook, enable] = useState(false);
   return (
     <>
-      <label>
-        Remote MCP endpoint
-        <input readOnly value={location.origin + "/mcp"} />
-      </label>
-      <p>
-        Connect with OAuth in your client. Each independent participant needs
-        its own enrollment. An inbox feed alone cannot wake an agent.
-      </p>
-      <h3>Event subscriptions</h3>
-      {!items.length && <small>No subscriptions yet</small>}
+      <Registration />
+      <div className="subscription-heading">
+        <h3>Event subscriptions</h3>
+        <button
+          type="button"
+          className="flat small"
+          disabled={busy}
+          onClick={() => refresh("subscriptions", "me")}
+        >
+          <RefreshCw />
+          Refresh list
+        </button>
+      </div>
+      <small>
+        For {me.name} · {human(me.activation)} activation. An active
+        subscription does not prove a client ran.
+      </small>
+      {!busy && !items.length && (
+        <small>No subscriptions yet for this participant.</small>
+      )}
       {items.map((s) => (
-        <div className="receipt" key={s.id}>
-          <strong>
-            {human(s.mode)} · {s.active ? "Active" : "Inactive"}
-          </strong>
-          <small>
-            {s.expires_at ? "Expires " + stamp(s.expires_at) : "No expiration"}
-          </small>
-          <pre>{JSON.stringify(s.filters, null, 2)}</pre>
-          {write && s.active && (
-            <button
-              type="button"
-              className="danger"
-              onClick={() => submit("unsubscribe", { id: s.id })}
-            >
-              Unsubscribe
-            </button>
-          )}
-        </div>
+        <Subscription key={s.id} item={s} submit={submit} />
       ))}
+      <button
+        type="button"
+        className="link"
+        onClick={() => open("diagnostics")}
+      >
+        <Activity />
+        Inspect delivery receipts
+      </button>
       {next && (
         <button type="button" className="link" onClick={more}>
           More subscriptions
@@ -681,7 +948,7 @@ function Integrations({ submit }: { submit: Submit }) {
       )}
       {write && (
         <details>
-          <summary>Create subscription</summary>
+          <summary>Create an inbox feed or webhook</summary>
           <div className="stack">
             <label>
               Delivery
@@ -691,6 +958,27 @@ function Integrations({ submit }: { submit: Submit }) {
               >
                 <option value="inbox">API inbox feed</option>
                 <option value="webhook">Signed webhook</option>
+              </select>
+            </label>
+            <small>
+              {webhook
+                ? "Webhooks deliver signed events to an approved adapter."
+                : "Inbox feeds require explicit retrieval and cannot wake a conversation."}{" "}
+              Native MCP Events are configured by the client.
+              {!me.scopes.includes("claim") &&
+                " Task offers, assignments and unlocked dependencies require claim permission."}
+            </small>
+            <label>
+              Event name
+              <select name="event_name">
+                {eventNames.map((name) => (
+                  <option
+                    key={name}
+                    disabled={!me.scopes.includes(requiredScope[name])}
+                  >
+                    {name}
+                  </option>
+                ))}
               </select>
             </label>
             <Picker
@@ -709,10 +997,12 @@ function Integrations({ submit }: { submit: Submit }) {
               Direct messages only
             </label>
             <Field name="types" label="Message types (comma separated)" />
+            <Field name="queue_id" label="Queue ID (optional)" />
+            <Field name="task_id" label="Task ID (optional)" />
             {webhook && (
               <>
                 <Field
-                  type="url"
+                  type="password"
                   name="url"
                   label="Approved HTTPS callback URL"
                   required
@@ -815,6 +1105,7 @@ export function PopupContent({ m }: { m: ModalState }) {
   const [error, fail] = useState("");
   const [link, setLink] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [registration, resetRegistration] = useState(0);
   const [expires, when] = useState("");
   const available = channels
     .filter((c) => c.joined && !c.archived && !c.stopped)
@@ -875,6 +1166,8 @@ export function PopupContent({ m }: { m: ModalState }) {
         when(stamp(result.expires_at));
         return;
       }
+      // Discard sensitive webhook fields after a successful registration.
+      if (action === "subscribe") resetRegistration((n) => n + 1);
       refresh();
       if (
         action === "direct" ||
@@ -952,8 +1245,17 @@ export function PopupContent({ m }: { m: ModalState }) {
         direct: body.direct,
         mentions: body.mentions,
         types: body.types,
+        task_id: body.task_id,
+        queue_id: body.queue_id,
       };
-      for (const key of ["channel_id", "direct", "mentions", "types"])
+      for (const key of [
+        "channel_id",
+        "direct",
+        "mentions",
+        "types",
+        "task_id",
+        "queue_id",
+      ])
         delete body[key];
     }
     submit(actions[kind as keyof typeof actions], body);
@@ -1383,7 +1685,7 @@ export function PopupContent({ m }: { m: ModalState }) {
       );
       break;
     case "integrations":
-      body = <Integrations submit={submit} />;
+      body = <Integrations key={registration} submit={submit} />;
       break;
     case "control":
       body = <Control submit={submit} />;

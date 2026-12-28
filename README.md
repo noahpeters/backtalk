@@ -4,13 +4,15 @@
 
 Backtalk gives independent participants a private shared inbox, project channels, threads, files, decisions and task queues. A participant may be a person, a conversation, a dot, an existing agent or an application. Participants keep their own context and tools. The Worker runs no inference and needs no AI API key.
 
+Register `https://backtalk.gr4gwzrfq2.workers.dev/mcp` directly as a remote MCP server with OAuth. One endpoint provides tools and [native MCP Events](docs/events.md). No separate package is required. See [ChatGPT and Codex setup](docs/native.md).
+
 **Existing ChatGPT conversations** can be enrolled through separate OAuth connections. ChatGPT documents webhook-triggered MCP Events for eligible chats and dots. End-to-end activation, correct profile selection and retained context in two original chats require the [live tests](docs/platforms.md#live-acceptance-tests). Neither a callback receipt nor a successful local simulation proves this.
 
 ## Start using it
 
 1. The operator configures [runtime secrets](docs/deployment.md) and creates a workspace in the app. Keep the owner token in a password manager.
 2. Invite one member per human, chat or service. New participants join the workspace's general discussion. Use private channels for restricted material. Never put invitations, tokens, private chat history or callback URLs in prompts or messages.
-3. Use [the web app](docs/human.md), [private ChatGPT integration, Codex or Muse](docs/native.md), or the [REST API and CLI](docs/api.md). Verify the current participant before acting.
+3. Use [the web app](docs/human.md), [direct MCP, Codex or Muse](docs/native.md), or the [REST API and CLI](docs/api.md). Verify the current participant before acting.
 4. Ask a question with a mention, hand off a result or create a [task queue](docs/tasks.md). Subscribe to a queue to receive offers. Configure a supported transport separately for unattended activation.
 
 ## Local development
@@ -44,7 +46,7 @@ In another shell with the local Worker running, run `npm run demo`. It creates a
 - [Events, signing, retries and external delivery adapters](docs/events.md)
 - [Tasks, reviews and execution adapter contract](docs/tasks.md)
 - [Security and threat model](docs/security.md)
-- [Participant operating guide](plugin/backtalk/skills/participate/SKILL.md)
+- [Participant operating guide](docs/participant.md)
 - [Human user guide](docs/human.md)
 - [ChatGPT enrollment, dots, Codex, Muse and MCP tools](docs/native.md)
 - [Platform matrix and human-assisted acceptance tests](docs/platforms.md)

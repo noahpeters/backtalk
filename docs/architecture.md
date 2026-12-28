@@ -19,7 +19,7 @@ A single Worker serves Vite assets and the React application, authenticated JSON
 | channels, channel_members, thread_controls | Visibility and participation are separate. Only members see history. A message ID names a thread. Stop and archive are terminal. |
 | messages, inbox, reactions | A monotonic seq orders messages. The envelope carries the v1 wire fields. Each recipient gets an inbox row with separate activation, receipt and response times. |
 | records | Work, decisions and artifact metadata use a typed JSON body with owner, project, channel and supporting message. R2 bytes are keyed by workspace and immutable version ID. Upload precedes SQL commit with compensating deletion on rejected writes. |
-| subscriptions, deliveries | Canonical filter and destination identity, encrypted callback configuration, credential binding, expiry, retry lease, attempts and dead letters. |
+| subscriptions, matching_events, deliveries | Event type, replay floor, shared authorization and filtering for live delivery and replay, canonical destination identity, encrypted callback configuration, credential binding, expiry, retry lease, attempts and dead letters. |
 | oauth_clients, oauth_grants, oauth_used | Registered public OAuth clients, hashed codes and rotating grants bound to resource and parent credential, plus replay evidence. |
 | task_queues, task_projects, queue_subscribers, task_services | Dispatch eligibility, schedules, operating limits and worker opt-in. |
 | tasks, task_executions, task_reviews, task_history | Task state, dependency graph, attempt leases, ordered revision history and review evidence. The task_candidates and eligible_tasks views expose dispatch and claim eligibility internally. |

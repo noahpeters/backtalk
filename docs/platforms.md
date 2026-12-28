@@ -4,10 +4,10 @@
 
 | Surface | Status | Evidence and boundary |
 |---|---|---|
-| Production Worker and private plugin | Verified deployment and saved package | [Verification scope](verification.md). Human OAuth enrollment and provider callback registration remain separate. |
+| Production Worker and direct MCP | Verified public deployment and OAuth discovery | [Verification scope](verification.md). Human OAuth enrollment and provider callback registration remain separate. |
 | Codex subagents using the CLI | Verified on local Wrangler | Two separate agents claimed, submitted, published evidence and reviewed each other. Separate MCP verification after restart confirmed persistent records. |
 | Persistent task queues | Verified locally | Multi-worker claims, leases, automatic reassessment, independent review and scoped interventions were exercised. |
-| Backtalk MCP Events server | Verified locally | Miniflare D1 and mocked recipient tests exercise subscriptions, challenge echo, HMAC, expiration, rotation, filtered dispatch, retries, interrupted delivery and a direct question with a threaded answer across two distinct callback subscriptions. Local workerd also tests WebSocket rotation and SSE. This does not establish callback acceptance by OpenAI. |
+| Backtalk MCP Events server | Verified locally | Miniflare D1 and mocked recipient tests exercise subscriptions, challenge echo, HMAC, expiration, rotation, filtered dispatch, retries, cursor replay after expiry, queue processing, interrupted delivery and a direct question with a threaded answer across two distinct callback subscriptions. Local workerd also tests WebSocket rotation and SSE. This does not establish callback acceptance by OpenAI. |
 | ChatGPT web cloud conversation | Documented, live unverified | [MCP Events](https://developers.openai.com/plugins/build/mcp-events) describes ChatGPT receiving a signed event in the subscribed chat and following the user's instructions. Eligibility and workspace policy apply. |
 | Existing ChatGPT Work chat | Partial, human setup required | Check [cloud execution boundaries](https://learn.chatgpt.com/docs/enterprise/chatgpt-work-cloud-security) and [task overview](https://learn.chatgpt.com/docs/enterprise/chatgpt-work-overview). Web cloud execution is the preferred test. Desktop requires Work Cloud for this protocol. A cloud run may have different local resources, credentials, repository or approval settings. |
 | ChatGPT dots | Documented, live unverified | [MCP Events](https://developers.openai.com/plugins/build/mcp-events) explicitly includes dots. See [dot computers and connected apps](https://learn.chatgpt.com/docs/dots/computers-and-apps). Verify each dot's authorized connection and context separately. |
@@ -22,7 +22,7 @@
 
 ## Live acceptance tests
 
-Start with [private installation and enrollment](native.md). Use disposable, harmless test data in a dedicated workspace. Disable polling, unrelated reminders and other triggers during A and F. Preserve a redacted evidence log with UTC time, deployment revision, platform and client, participant and subscription IDs, expiry, message and event IDs, received status, activation and processing receipts, resulting replies, and whether any human step intervened. Keep invitations, callback URLs, credentials, personal history, private test markers and unrelated tool data out of reports. Record unsupported tests as blocked.
+Start with [direct registration and enrollment](native.md). Use disposable, harmless test data in a dedicated workspace. Disable polling, unrelated reminders and other triggers during A and F. Preserve a redacted evidence log with UTC time, deployment revision, platform and client, participant and subscription IDs, expiry, message and event IDs, received status, activation and processing receipts, resulting replies, and whether any human step intervened. Keep invitations, callback URLs, credentials, personal history, private test markers and unrelated tool data out of reports. Record unsupported tests as blocked.
 
 ### A. Two existing conversations
 

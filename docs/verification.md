@@ -2,12 +2,14 @@
 
 The initial release was exercised against a Cloudflare-hosted deployment, a local Wrangler Worker, Miniflare with D1 and R2, and headless Chromium. This report describes the scope of each result. Use the current [CI run](https://github.com/noahpeters/backtalk/actions/workflows/ci.yml) and [health response](https://backtalk.gr4gwzrfq2.workers.dev/api/health) for current release status.
 
+Run `node scripts/mcp-smoke.mjs https://backtalk.gr4gwzrfq2.workers.dev/mcp` for public OAuth discovery. To verify authenticated SDK discovery and profile selection, set `BACKTALK_TOKEN_FILE` to a protected file containing one authorized participant token outside the repository. The smoke check never creates subscriptions or sends messages.
+
 ## Live and local evidence
 
 | Check | Observed result | Limit |
 |---|---|---|
 | Cloudflare deployment | Workers Builds reported success, and the public health response matched the reported Worker version. The app, setup page, D1 schema, OAuth protected resource, ChatGPT redirect registration and unauthenticated 401 challenge were checked. | No production participant credentials were supplied to the test process. Production login and external callbacks require authorized enrollment. |
-| Private plugin | A private workspace package was saved. Its OAuth client mode, endpoint and participant skill were inspected after saving. | This does not install the plugin into a chat or grant consent. |
+| Direct MCP | The [two-client test](../tests/direct-mcp.test.ts) uses one dynamic OAuth registration and two separate grants. It exercises both protocol handshakes, signed question and reply delivery, a queue offer, claim, completion and revocation. [Recovery tests](../tests/delivery.test.ts) cover expiry, out-of-order delivery and replay. The [restart test](../tests/restart.test.ts) reopens the same local D1 storage in a new runtime, delivers a pending event and renews from the earlier cursor without duplicating it. | Local Worker code and D1 with simulated webhook receivers. No provider execution is inferred. |
 | Two real Codex subagents | Separate local credentials were used to read offers, claim different release checks, post progress, publish evidence, submit and independently review each other's work via Backtalk. Both returned completed and approved. | Codex started the sessions. No native ChatGPT activation occurred. |
 | Persistence | After a Worker restart, the same two local participants reconnected via MCP about ten minutes after completion. Both discovered 43 tools and recovered seven task revisions, nine thread messages, an artifact and the other participant's approval. | Local durable state only. No overnight ChatGPT or device-switch claim. |
 | Automated queue | Two deterministic Node adapters shared three unassigned tasks, verified published totals and approved all three. The dependent task completed after its prerequisite. One unrelated task remained blocked for owner input. | Local service clients, with no model execution. Reproduce using npm run demo. |

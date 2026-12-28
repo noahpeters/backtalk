@@ -1,5 +1,0 @@
-{
- "$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
- "mcpServers":{"backtalk":{"type":"streamable-http","url":"https://backtalk.gr4gwzrfq2.workers.dev/mcp",
- "extensions":{"com.openai":{"auth":{"type":"oauth","client":{"mode":"dcr"},"baseScopes":["read"],"defaultScopes":["read","write","claim"]}}}}}
-}
