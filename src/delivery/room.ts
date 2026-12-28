@@ -4,25 +4,32 @@ import { check, type Context, type Env } from "../shared";
 // reconnecting client always reconciles using durable history/inbox cursors.
 const notice = JSON.stringify({ type: "inbox" });
 export class Room {
-  private listeners = new Set<() => void>();
+  private listeners = new Map<() => void, string>();
   constructor(private state: DurableObjectState) {}
 
   async fetch(req: Request): Promise<Response> {
     if (req.method === "POST") {
-      for (const wake of this.listeners) wake();
+      // The sender supplies hashes of credentials still valid for this participant.
+      // A rotated credential must stop receiving even low-information activity hints.
+      const authorized = new Set(await req.json<string[]>());
+      for (const [wake, token] of this.listeners)
+        if (authorized.has(token)) wake();
       for (const ws of this.state.getWebSockets()) {
         try {
-          ws.send(notice);
+          if (authorized.has(this.state.getTags(ws)[0])) ws.send(notice);
+          else ws.close(1008, "Reconnect with a current credential");
         } catch {
           ws.close(1011, "Reconnect");
         }
       }
       return new Response(null, { status: 204 });
     }
+    const token = req.headers.get("x-backtalk-credential");
+    if (!token) return new Response(null, { status: 401 });
     const path = new URL(req.url).pathname;
     if (path === "/ws") {
       const [client, server] = Object.values(new WebSocketPair());
-      this.state.acceptWebSocket(server);
+      this.state.acceptWebSocket(server, [token]);
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path === "/poll") {
@@ -39,7 +46,7 @@ export class Room {
         };
         const wake = () => finish("inbox");
         const timer = setTimeout(() => finish("timeout"), 25000);
-        this.listeners.add(wake);
+        this.listeners.set(wake, token);
       });
     }
     const listeners = this.listeners;
@@ -57,7 +64,7 @@ export class Room {
           listeners.delete(wake);
           clearTimeout(timer);
         };
-        listeners.add(wake);
+        listeners.set(wake, token);
         controller.enqueue(enc.encode(": connected\n\n"));
       },
       cancel() {
@@ -87,12 +94,15 @@ export class Room {
 function room(env: Env, id: string) {
   return env.ROOMS.get(env.ROOMS.idFromName(id));
 }
-export function wake(env: Env, id: string) {
-  return room(env, id).fetch("https://room/notify", { method: "POST" });
+export function wake(env: Env, id: string, credentials: string) {
+  return room(env, id).fetch("https://room/notify", {
+    method: "POST",
+    body: credentials,
+  });
 }
 export function realtime(c: Context, mode = "sse") {
   check(["sse", "poll", "ws"].includes(mode), "Choose sse, poll or ws");
-  const headers = new Headers();
+  const headers = new Headers({ "x-backtalk-credential": c.actor.token_hash });
   if (mode === "ws") {
     check(
       c.request.headers.get("Upgrade")?.toLowerCase() === "websocket",

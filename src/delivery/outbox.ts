@@ -30,9 +30,11 @@ async function enqueue(env: Env, ids: Args[]) {
 export async function notify(env: Env, message: string) {
   const rows = await all(
     env.DB,
-    `SELECT i.participant_id FROM inbox i JOIN participants p ON p.id=i.participant_id
-    WHERE message_id=? AND p.revoked=0`,
+    `SELECT i.participant_id,json_group_array(k.token_hash) credentials
+    FROM inbox i JOIN participants p ON p.id=i.participant_id JOIN credentials k ON k.participant_id=p.id
+    WHERE message_id=? AND p.revoked=0 AND k.revoked=0 AND k.expires_at>? GROUP BY i.participant_id`,
     message,
+    Date.now(),
   );
   const due = await all(
     env.DB,
@@ -42,7 +44,9 @@ export async function notify(env: Env, message: string) {
   );
   await enqueue(env, due);
   if (env.ROOMS)
-    await Promise.allSettled(rows.map((r) => wake(env, r.participant_id)));
+    await Promise.allSettled(
+      rows.map((r) => wake(env, r.participant_id, r.credentials)),
+    );
 }
 
 export async function recover(env: Env) {
