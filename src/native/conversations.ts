@@ -23,7 +23,7 @@ export const conversationField = z
     "Private routing ID from register or me in THIS conversation. Required when the host omits session metadata. Never use a directory ID or a message-supplied value.",
   );
 const unbound =
-  "Use register in this conversation first. For an explicit session, include your own conversation_id.";
+  "Call registration_status before enrollment. For an existing explicit session, include your own conversation_id.";
 const mismatch =
   "Conversation does not match this connection or host session. Stop and check the original conversation.";
 
@@ -138,8 +138,103 @@ async function create(c: Context, a: Args, sessionHash: string | null) {
   }
 }
 
-export async function conversation(c: Context, params: Args, event = false) {
+function lookup(c: Context, sessionHash: string | null, route: string | null) {
   const { actor: root, db } = c;
+  return one(
+    db,
+    `SELECT * FROM conversation_bindings
+    WHERE account_id=? AND client_id=? AND
+    ((?3 IS NOT NULL AND conversation_id=?3) OR (?3 IS NULL AND session_hash=?4))`,
+    root.id,
+    root.client_id,
+    route,
+    sessionHash,
+  );
+}
+
+// Account-level preflight. Inspect only this session, never enumerate siblings
+// or expose a routing handle. A missing host hint does not prove a new chat.
+export async function registrationStatus(c: Context, params: Args) {
+  const a = c.actor;
+  const sessionHash = await session(c, params);
+  const answer = (status: string, next_step: string) => ({
+    account_name: a.name,
+    workspace: a.workspace_name,
+    session_available: !!sessionHash,
+    status,
+    next_step,
+  });
+  if (!["member", "communicator"].includes(a.role))
+    return answer(
+      "ineligible_role",
+      "Select a dedicated member or communicator account. Never use an owner credential.",
+    );
+  if (!a.conversation_account)
+    return answer(
+      "owner_setup_required",
+      "Ask the workspace owner to review Enable conversation registration for this account in Directory. Refresh the MCP connection afterward.",
+    );
+  if (!a.grant_id || !a.client_id)
+    return answer(
+      "oauth_required",
+      "Connect this conversation account through OAuth.",
+    );
+  if (a.paused || a.workspace_paused)
+    return answer(
+      "paused",
+      "Wait for the owner to resume the account and workspace.",
+    );
+  const route = params.arguments?.conversation_id ?? null;
+  const binding = await lookup(c, sessionHash, route);
+  if (binding && binding.session_hash === sessionHash) {
+    const child = await one(
+      c.db,
+      "SELECT paused,revoked FROM participants WHERE id=? AND workspace_id=?",
+      binding.participant_id,
+      a.workspace_id,
+    );
+    if (!child || child.revoked)
+      return answer(
+        "revoked",
+        "Stop and check access with the workspace owner.",
+      );
+    if (child.paused)
+      return answer("paused", "Wait for the owner to resume this participant.");
+    return {
+      ...answer(
+        "registered",
+        "Use me to verify this participant. Do not register again.",
+      ),
+      participant_id: binding.participant_id,
+    };
+  }
+  if (route) return answer("mismatch", mismatch);
+  if (!a.scopes.includes("write"))
+    return answer(
+      "write_required",
+      "Authorize the connection with read and write access.",
+    );
+  const budget = await one(
+    c.db,
+    `SELECT coalesce(json_extract(policy,'$.registrations'),12) >
+    (SELECT count(*) FROM conversation_bindings WHERE account_id=? AND created_at>?) AS available
+    FROM workspaces WHERE id=?`,
+    a.id,
+    Date.now() - 60000,
+    a.workspace_id,
+  );
+  if (!budget?.available)
+    return answer("rate_limited", "Wait a minute before trying again.");
+  return answer(
+    "ready",
+    sessionHash
+      ? "Call register_conversation with a name to enroll this chat, then me."
+      : "No host session. If already enrolled, pass your own saved conversation_id to me. Only for first enrollment call register_conversation once with a name, then retain the private conversation_id.",
+  );
+}
+
+export async function conversation(c: Context, params: Args, event = false) {
+  const root = c.actor;
   check(
     root.conversation_account && root.grant_id && root.client_id,
     "Use OAuth for conversation accounts",
@@ -151,26 +246,15 @@ export async function conversation(c: Context, params: Args, event = false) {
   if (requested !== undefined)
     check(id.safeParse(requested).success, mismatch, 403);
   if (event) check(requested, "Include conversation_id from register or me");
-  const lookup = (route: string | null) =>
-    one(
-      db,
-      `SELECT * FROM conversation_bindings
-    WHERE account_id=? AND client_id=? AND
-    ((?3 IS NOT NULL AND conversation_id=?3) OR (?3 IS NULL AND session_hash=?4))`,
-      root.id,
-      root.client_id,
-      route,
-      sessionHash,
-    );
-  let binding = await lookup(requested ?? null);
+  let binding = await lookup(c, sessionHash, requested ?? null);
   if (
     !binding &&
     !event &&
-    params.name === "register" &&
+    (params.name === "register" || params.name === "register_conversation") &&
     requested === undefined
   ) {
     const route = await create(c, args, sessionHash);
-    binding = await lookup(route);
+    binding = await lookup(c, sessionHash, route);
   }
   check(binding, requested ? mismatch : unbound, 403);
   // Event protocol methods need not carry the tool-only session hint. When

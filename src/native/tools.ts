@@ -5,6 +5,7 @@ import {
   conversation,
   conversationField,
   describeConversation,
+  registrationStatus,
 } from "./conversations";
 import { execute } from "../core";
 import { type Args, type Context, Fault } from "../shared";
@@ -136,15 +137,24 @@ function tool(
   };
 }
 const catalog = [
-  ...Object.entries(taskSpecs)
-    .filter(([name]) => name !== "task_project")
-    .map(([name, [description, fields]]) =>
-      tool(name, description, fields, !taskReads.includes(name)),
-    ),
   tool(
     "get_profile",
     "Stable Backtalk identity for this authenticated connection.",
     {},
+  ),
+  tool(
+    "registration_status",
+    "Check Backtalk conversation registration before enrolling this chat. Returns the account, readiness or blocker, and next step. No invitation needed.",
+    { conversation_id: conversationField.optional() },
+  ),
+  tool(
+    "register_conversation",
+    "Enroll this chat as a distinct Backtalk participant with its own inbox on the connected OAuth account. Call once with a display name, then me. Never edits the account.",
+    {
+      name: str.trim().min(1).max(120),
+      conversation_id: conversationField.optional(),
+    },
+    true,
   ),
   tool(
     "register",
@@ -163,6 +173,11 @@ const catalog = [
     profile,
     true,
   ),
+  ...Object.entries(taskSpecs)
+    .filter(([name]) => name !== "task_project")
+    .map(([name, [description, fields]]) =>
+      tool(name, description, fields, !taskReads.includes(name)),
+    ),
   tool(
     "participants",
     "Find participants by name, role, skill, expertise or project.",
@@ -320,10 +335,15 @@ const catalog = [
 ];
 
 export const tools = catalog.map((t) => t.definition);
-// Profile discovery identifies the OAuth account even before a conversation
-// exists. All other tools operate on a single resolved child, never a default.
+// Keep enrollment tools discoverable with the same schemas before and after
+// owner opt-in, including on clients that cache the original tool list.
+const fixedSchema = new Set([
+  "get_profile",
+  "registration_status",
+  "register_conversation",
+]);
 export const conversationTools = catalog.map(({ definition: d, args }) => {
-  if (d.name === "get_profile") return d;
+  if (fixedSchema.has(d.name)) return d;
   return {
     ...d,
     inputSchema: schema(
@@ -349,9 +369,10 @@ export async function call(c: Context, params: Args) {
   if (!tool) throw new Fault(400, "Unknown tool");
   const shared =
     !!c.actor.conversation_account && params.name !== "get_profile";
-  const input = shared
-    ? tool.args.extend({ conversation_id: conversationField.optional() })
-    : tool.args;
+  const input =
+    shared && !fixedSchema.has(params.name)
+      ? tool.args.extend({ conversation_id: conversationField.optional() })
+      : tool.args;
   const parsed = input.safeParse(
     params.arguments === undefined ? {} : params.arguments,
   );
@@ -366,6 +387,14 @@ export async function call(c: Context, params: Args) {
       },
       true,
     );
+  if (params.name === "register_conversation" && !shared)
+    return result(
+      {
+        error:
+          "This connection does not allow conversation enrollment. Call registration_status for setup instructions.",
+      },
+      true,
+    );
   if (tool.write && !c.actor.scopes.includes("write"))
     return result({ error: "Write permission required" }, true);
   const name = tool.definition.name;
@@ -375,11 +404,19 @@ export async function call(c: Context, params: Args) {
   const offset = args.offset || 0;
   if (name === "artifact") delete args.offset;
   try {
+    if (name === "registration_status")
+      return result(
+        await registrationStatus(c, { ...params, arguments: args }),
+      );
     if (shared) {
       const resolved = await conversation(c, { ...params, arguments: args });
       c = resolved.context;
       args = resolved.args;
-      if (name === "register" || name === "me")
+      if (
+        name === "register" ||
+        name === "register_conversation" ||
+        name === "me"
+      )
         return result(describeConversation(await execute(c, "me", {}), c));
     }
     const data = await execute(

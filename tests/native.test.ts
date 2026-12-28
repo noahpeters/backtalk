@@ -402,6 +402,27 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
     await code((await execute(c, "invite", {})).invite, "invite", "Connection"),
   );
   const account = await call(shared.access_token, "get_profile");
+  expect(await call(shared.access_token, "registration_status")).toMatchObject({
+    account_name: "Connection",
+    status: "owner_setup_required",
+  });
+  const denied = await rpc(shared.access_token, "tools/call", {
+    name: "register_conversation",
+    arguments: { name: "Must not rename" },
+  });
+  expect((await denied.json<Args>()).result.isError).toBe(true);
+  expect(await call(shared.access_token, "get_profile")).toEqual(account);
+  const enrollmentTools = async () =>
+    (
+      await (await rpc(shared.access_token, "tools/list")).json<Args>()
+    ).result.tools.filter((t: Args) =>
+      ["registration_status", "register_conversation"].includes(t.name),
+    );
+  const before = await enrollmentTools();
+  expect(before.map((t: Args) => t.annotations.readOnlyHint)).toEqual([
+    true,
+    false,
+  ]);
   await execute(c, "control", {
     action: "enable_conversations",
     participant_id: account.id,
@@ -420,6 +441,14 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
     });
     return (await reply.json<Args>()).result;
   };
+  expect(await enrollmentTools()).toEqual(before);
+  const status = async (host: string, args: Args = {}) =>
+    (await invoke(shared.access_token, "registration_status", args, host))
+      .structuredContent;
+  expect(await status(session)).toMatchObject({
+    status: "ready",
+    session_available: true,
+  });
   expect((await invoke(shared.access_token, "inbox")).isError).toBe(true);
   const registration = () =>
     invoke(
@@ -434,6 +463,21 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
   const child = left.structuredContent;
   expect(child.conversation_binding).toBe("session_match");
   expect(child.responsibilities).toEqual(["Analysis"]);
+  const enrolled = await status(session);
+  expect(enrolled).toMatchObject({
+    status: "registered",
+    participant_id: child.id,
+  });
+  for (const secret of [session, child.conversation_id])
+    expect(JSON.stringify(enrolled)).not.toContain(secret);
+  expect(
+    (
+      await status(crypto.randomUUID(), {
+        conversation_id: child.conversation_id,
+      })
+    ).status,
+  ).toBe("mismatch");
+  expect((await status(crypto.randomUUID())).status).toBe("ready");
   const refreshed = await refresh(shared.refresh_token);
   const registered = (await invoke(refreshed.access_token, "me", {}, session))
     .structuredContent;
@@ -464,6 +508,9 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
   ).rejects.toMatchObject({ status: 403 });
   await execute(c, "control", { action: "pause", participant_id: account.id });
   expect((await me(child.conversation_id, session)).isError).toBe(true);
+  expect(
+    (await call(refreshed.access_token, "registration_status")).status,
+  ).toBe("paused");
   await execute(c, "control", { action: "resume", participant_id: account.id });
   expect((await me(child.conversation_id, session)).isError).toBe(false);
   await execute(c, "control", { action: "revoke", participant_id: child.id });
@@ -515,7 +562,31 @@ it("limits explicit enrollment by account, permissions and budget without granti
   };
   const a = await connect(),
     b = await connect();
-  const chat = await call(a, "register", { name: "One" });
+  const invite = await execute(c, "invite", { conversation_account: true });
+  const read = await exchange(
+    await code(invite.invite, "invite", "Read only", "read"),
+  );
+  expect((await call(read.access_token, "registration_status")).status).toBe(
+    "write_required",
+  );
+  expect(await call(a, "registration_status")).toMatchObject({
+    status: "ready",
+    session_available: false,
+  });
+  const chat = await call(a, "register_conversation", { name: "One" });
+  expect((await call(a, "registration_status")).status).toBe("rate_limited");
+  expect(
+    await call(a, "registration_status", {
+      conversation_id: chat.conversation_id,
+    }),
+  ).toMatchObject({ status: "registered", participant_id: chat.id });
+  expect(
+    (
+      await call(b, "registration_status", {
+        conversation_id: chat.conversation_id,
+      })
+    ).status,
+  ).toBe("mismatch");
   expect(chat.scopes).toEqual(["read", "write"]);
   expect(chat.conversation_binding).toBe("explicit_route");
   expect(

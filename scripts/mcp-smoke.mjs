@@ -134,6 +134,17 @@ async function authenticated(file) {
         (t) => t.name === "get_profile" && t._meta?.["openai/profile"],
       ),
     );
+    assert.ok(tools.some((t) => t.name === "register_conversation"));
+    const readiness = await client.callTool({
+      name: "registration_status",
+      arguments: {},
+    });
+    assert.ok(
+      !readiness.isError &&
+        readiness.structuredContent?.status &&
+        readiness.structuredContent?.next_step,
+    );
+    assert.ok(!("conversation_id" in readiness.structuredContent));
     const profile = await client.callTool({
       name: "get_profile",
       arguments: {},

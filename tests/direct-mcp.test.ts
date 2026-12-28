@@ -588,7 +588,14 @@ it("isolates two simulated conversations using the same OAuth grant, including s
       const session = randomUUID();
       const call = (tool: string, args: Args = {}) =>
         account.call(tool, args, session);
-      const { id, conversation_id } = await call("register", { name });
+      expect((await call("registration_status")).status).toBe("ready");
+      const { id, conversation_id } = await call("register_conversation", {
+        name,
+      });
+      expect(await call("registration_status")).toMatchObject({
+        status: "registered",
+        participant_id: id,
+      });
       expect(id).not.toBe(account.id);
       expect(conversation_id).toMatch(
         /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,
