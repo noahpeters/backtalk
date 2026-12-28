@@ -26,7 +26,7 @@ export async function deliveryAction(c: Context, action: string, a: Args) {
   if (action === "subscriptions") {
     const rows = await all(
       db,
-      `SELECT rowid seq,id,mode,filters,expires_at,batch_minutes,quiet_start,quiet_end,
+      `SELECT rowid seq,id,mode,event_name,verified_at,filters,expires_at,batch_minutes,quiet_start,quiet_end,
       (expires_at IS NULL OR expires_at>?) AND (mode='inbox' OR mode=?) active
       FROM subscriptions WHERE participant_id=? AND disabled=0 AND rowid<? AND rowid>? ORDER BY rowid DESC LIMIT ?`,
       Date.now(),
@@ -49,7 +49,7 @@ export async function deliveryAction(c: Context, action: string, a: Args) {
     return list(
       await all(
         db,
-        `SELECT d.seq,d.id,d.subscription_id,d.message_id,d.created_at,d.status
+        `SELECT d.seq,d.id,s.event_name,d.subscription_id,d.message_id,d.created_at,d.status
     FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id JOIN messages m ON d.message_id=m.id
     JOIN channel_members cm ON cm.channel_id=m.channel_id AND cm.participant_id=s.participant_id
     WHERE s.participant_id=? AND s.disabled=0 AND m.workspace_id=? AND (? IS NULL OR s.id=?)
@@ -77,7 +77,7 @@ export async function deliveryAction(c: Context, action: string, a: Args) {
   const rows = await all(
     db,
     `SELECT i.rowid seq,i.*,
-    (SELECT json_group_array(json_object('id',d.id,'mode',s.mode,'status',d.status,'attempts',d.attempts,
+    (SELECT json_group_array(json_object('id',d.id,'mode',s.mode,'event_name',s.event_name,'status',d.status,'attempts',d.attempts,
       'next_at',d.next_at,'error',d.error,'delivered_at',d.delivered_at))
     FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id WHERE s.participant_id=i.participant_id AND d.message_id=i.message_id) deliveries
     ${scope} AND i.rowid<?5 AND i.rowid>?6 ORDER BY i.rowid DESC LIMIT ?7`,

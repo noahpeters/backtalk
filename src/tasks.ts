@@ -68,6 +68,33 @@ async function service(
   };
 }
 
+// Derive the final dependency unlock from committed history so a deferred
+// offer (capacity, schedule, worker restart) keeps its cause. History rowid
+// orders transactions even when wall clocks or millisecond timestamps tie.
+// A re-offer or revision must not replay an earlier dependency event.
+async function unlock(db: D1Database, t: Args): Promise<string | undefined> {
+  if (!t.dependencies.length) return;
+  const done = await one(
+    db,
+    `SELECT finish.task_id FROM tasks d
+    JOIN task_history finish ON finish.task_id=d.id AND finish.revision=d.revision
+    JOIN task_history waiting ON waiting.rowid=(
+      SELECT max(h.rowid) FROM task_history h WHERE h.task_id=?1 AND h.rowid<finish.rowid)
+    WHERE d.id IN (SELECT value FROM json_each(?2)) AND d.status='completed' AND d.channel_id=?3
+      AND json_extract(waiting.snapshot,'$.status')='ready'
+      AND d.id IN (SELECT value FROM json_each(waiting.snapshot,'$.dependencies'))
+      AND NOT EXISTS (SELECT 1 FROM json_each(waiting.snapshot,'$.dependencies') dep
+        WHERE NOT EXISTS (SELECT 1 FROM task_history h WHERE h.task_id=dep.value
+          AND h.rowid<=finish.rowid AND json_extract(h.snapshot,'$.status')='completed'))
+      AND NOT EXISTS (SELECT 1 FROM task_history h WHERE h.task_id=?1
+        AND h.rowid>finish.rowid AND h.action IN ('available','assigned','claimed'))
+    ORDER BY finish.rowid DESC LIMIT 1`,
+    t.id,
+    JSON.stringify(t.dependencies),
+    t.channel_id,
+  );
+  return done?.task_id;
+}
 async function dispatch(env: Env, ctx: ExecutionContext, workspace?: string) {
   // Do not notify every queue member. Offer work to a single qualified,
   // opted-in candidate. Their actual execution still requires an atomic claim.
@@ -96,6 +123,8 @@ async function dispatch(env: Env, ctx: ExecutionContext, workspace?: string) {
   } else t.offer_until = Date.now() + (candidate.lease_ms ?? 900000);
   await save(c, t, {
     action: t.assignee_id ? "assigned" : "available",
+    signal: t.assignee_id ? "task.assigned" : "task.available",
+    dependencyId: await unlock(c.db, t),
     type: "request",
     recipients: [candidate.participant_id],
     checks: [
@@ -152,6 +181,7 @@ export async function recoverTasks(env: Env, ctx: ExecutionContext) {
       const blocked = t.status === "blocked";
       await save(c, t, {
         action: "offer expired",
+        signal: blocked ? "task.blocked" : undefined,
         silent: !blocked,
         type: "request",
         detail: blocked ? "Unanswered offers require owner intervention." : "",

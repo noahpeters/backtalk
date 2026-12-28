@@ -49,10 +49,20 @@ const defaults = {
   stall_limit: 3,
   cooldown_ms: 0,
 };
+// Only trusted service code can attach task routing metadata.
+export interface Activity {
+  name: string;
+  task_id: string;
+  project_id?: string | null;
+  queue_id?: string | null;
+  dependency_id?: string | null;
+  status?: string;
+}
 export async function send(
   c: Context,
   a: Args,
   extra?: (msg: Args) => D1PreparedStatement[],
+  activity?: Activity,
 ): Promise<Args> {
   const { db, actor: p } = c,
     w = p.workspace_id,
@@ -146,7 +156,8 @@ export async function send(
     ...new Set([
       ...input.recipients,
       ...input.mentions,
-      ...(parent &&
+      ...(!activity &&
+      parent &&
       parent.sender_id !== p.id &&
       !input.recipients.length &&
       (expects || previous.expects_response)
@@ -169,6 +180,7 @@ export async function send(
     );
   const msg: Args = {
     ...body,
+    activity,
     id: mid,
     version: 1,
     workspace_id: w,
@@ -229,23 +241,30 @@ export async function send(
     ["response", "answer", "review_result"].includes(body.type);
   const fanout = db
     .prepare(
-      `INSERT INTO inbox(message_id,participant_id,created_at,activate)
- SELECT ?1,p.id,?2,CASE WHEN ?3 AND p.paused=0 AND p.availability='available' AND p.role!='observer'
- AND (p.id IN (SELECT value FROM json_each(?4)) OR ?5 OR EXISTS(SELECT 1 FROM json_each(p.profile,'$.expertise') x JOIN json_each(?6,'$.payload.expertise') y ON lower(x.value)=lower(y.value)))
- AND (SELECT count(*) FROM inbox WHERE participant_id=p.id AND activate=1 AND created_at>?7)<?8 THEN 1 ELSE 0 END
- FROM participants p JOIN channel_members cm ON cm.participant_id=p.id WHERE cm.channel_id=?9 AND p.id<>?10 AND p.revoked=0`,
+      `INSERT INTO inbox(message_id,participant_id,created_at,activate,signal)
+ SELECT ?1,p.id,?2,?3 AND ok AND targeted,ok AND (?11 AND (p.id=?12 OR targeted)) FROM (
+ SELECT p.id,p.paused=0 AND p.availability='available' AND p.role!='observer'
+ AND (SELECT count(*) FROM inbox i WHERE i.participant_id=p.id AND i.created_at>?7
+     AND (i.activate=1 OR (i.signal=1 AND EXISTS(
+       SELECT 1 FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id
+       WHERE d.message_id=i.message_id AND s.participant_id=p.id AND s.mode!='inbox'))))<?8 AS ok,
+ (p.id IN (SELECT value FROM json_each(?4)) OR ?5 OR EXISTS(SELECT 1 FROM json_each(p.profile,'$.expertise') x JOIN json_each(?6,'$.payload.expertise') y ON lower(x.value)=lower(y.value)))
+ AS targeted
+ FROM participants p JOIN channel_members cm ON cm.participant_id=p.id WHERE cm.channel_id=?9 AND p.id<>?10 AND p.revoked=0) p`,
     )
     .bind(
       mid,
       now,
       Number((expects || !!targetReply) && depth <= limits.continuations),
       stringify(target),
-      Number(h.kind === "direct"),
+      Number(!activity && h.kind === "direct"),
       envelope,
       now - 60000,
       limits.activations,
       h.id,
       p.id,
+      Number(depth <= limits.continuations),
+      !activity && input.reply_to ? parent?.sender_id : "",
     );
   const statements = [guarded, barrier, fanout, ...(extra?.(msg) ?? [])];
   if (parent)

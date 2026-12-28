@@ -1,3 +1,4 @@
+import { position } from "./position";
 import { all, run, uid, type Env, type Args } from "../shared";
 import { open, post, EndpointError } from "./webhook";
 import { wake } from "./room";
@@ -18,7 +19,7 @@ export function quietUntil(
   return now;
 }
 
-async function enqueue(env: Env, ids: Args[]) {
+export async function enqueue(env: Env, ids: Args[]) {
   if (!ids.length) return;
   if (ids.length === 1) return env.EVENTS.send({ id: ids[0].id });
   for (let i = 0; i < ids.length; i += 100)
@@ -120,20 +121,39 @@ async function claim(db: D1Database, id: string, lease: string, now: number) {
   );
 }
 
-const reads = `SELECT d.*,s.mode,s.callback,s.participant_id,s.quiet_start,s.quiet_end,
+const reads = `SELECT d.*,s.mode,s.event_name,s.callback,s.participant_id,s.quiet_start,s.quiet_end,
   m.channel_id,m.thread_id,m.sender_id,m.type,
+  json_extract(m.envelope,'$.activity') activity,c.project_id,
+  coalesce((SELECT min(prior.seq)-1 FROM deliveries pending JOIN messages prior ON prior.id=pending.message_id
+    WHERE pending.subscription_id=d.subscription_id AND pending.status='pending' AND prior.seq<m.seq),m.seq) watermark,
   CASE WHEN s.disabled=1 OR s.expires_at<=?1 THEN 'subscription_ended'
   WHEN p.revoked=1 OR k.revoked=1 OR k.expires_at<=?1 OR k.token_hash IS NULL
        OR (s.grant_id IS NOT NULL AND (g.id IS NULL OR g.expires_at<=?1)) THEN 'access_revoked'
+  WHEN NOT EXISTS(SELECT 1 FROM json_each(k.scopes) WHERE value='write')
+    OR (s.event_name IN ('task.available','task.assigned','dependency.completed') AND
+        (NOT EXISTS (SELECT 1 FROM json_each(k.scopes) WHERE value='claim')
+          OR (s.grant_id IS NOT NULL AND instr(' '||g.scopes||' ',' claim ')=0))) THEN 'access_revoked'
   WHEN cm.participant_id IS NULL OR p.workspace_id!=m.workspace_id OR p.activation!=s.mode THEN 'access_changed'
   WHEN c.archived=1 OR c.stopped=1 OR t.stopped=1 THEN 'closed'
-  WHEN w.paused=1 OR p.paused=1 OR c.paused=1 OR t.paused=1 OR p.availability='unavailable' THEN 'paused'
+  WHEN w.paused=1 OR p.paused=1 OR c.paused=1 OR t.paused=1 OR p.availability!='available' THEN 'paused'
+  WHEN job.paused OR queue.paused OR project.paused THEN 'paused'
+  WHEN json_extract(m.envelope,'$.activity.name') IN ('task.available','task.assigned') THEN
+    CASE WHEN job.status IS NOT 'ready' OR job.offer_until IS NULL OR job.offer_until<=?1
+           OR coalesce(job.assignee_id,job.offered_to) IS NOT p.id THEN 'offer_ended'
+         WHEN NOT EXISTS(SELECT 1 FROM eligible_tasks e WHERE e.task_id=job.id AND e.participant_id=p.id
+              AND (e.subscribed OR job.assignee_id=p.id)) THEN 'paused' END
+  WHEN json_extract(m.envelope,'$.activity.name')='review.requested' AND
+       (job.status IS NOT 'in_review' OR NOT EXISTS(
+        SELECT 1 FROM qualified_reviewers r WHERE r.task_id=job.id AND r.participant_id=p.id)) THEN 'review_ended'
   END AS blocked
   FROM deliveries d JOIN subscriptions s ON s.id=d.subscription_id
   JOIN participants p ON p.id=s.participant_id
   JOIN workspaces w ON w.id=p.workspace_id
   JOIN messages m ON m.id=d.message_id
   JOIN channels c ON c.id=m.channel_id
+  LEFT JOIN tasks job ON job.id=json_extract(m.envelope,'$.activity.task_id') AND job.channel_id=m.channel_id
+  LEFT JOIN task_queues queue ON queue.id=job.queue_id
+  LEFT JOIN task_projects project ON project.project_id=job.project_id
   LEFT JOIN thread_controls t ON t.thread_id=m.thread_id
   LEFT JOIN channel_members cm ON cm.channel_id=c.id AND cm.participant_id=p.id
   LEFT JOIN oauth_grants g ON g.id=s.grant_id
@@ -143,9 +163,10 @@ const reads = `SELECT d.*,s.mode,s.callback,s.participant_id,s.quiet_start,s.qui
 function envelope(d: Args) {
   const { message_id, channel_id, thread_id, sender_id, participant_id, type } =
     d;
+  const activity = d.activity ? JSON.parse(d.activity) : {};
   return {
     eventId: d.id,
-    name: "message.created",
+    name: d.event_name,
     timestamp: new Date(d.created_at).toISOString(),
     data: {
       message_id,
@@ -154,8 +175,14 @@ function envelope(d: Args) {
       sender_id,
       participant_id,
       type,
+      project_id: activity.project_id ?? d.project_id ?? undefined,
+      task_id: activity.task_id ?? undefined,
+      queue_id: activity.queue_id ?? undefined,
+      dependency_id: activity.dependency_id ?? undefined,
+      status: activity.status ?? undefined,
     },
-    cursor: null,
+    cursor:
+      d.mode === "mcp_events" ? position(d.subscription_id, d.watermark) : null,
   };
 }
 

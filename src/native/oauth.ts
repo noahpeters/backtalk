@@ -25,13 +25,23 @@ const random = () => uid().replaceAll("-", "") + uid().replaceAll("-", "");
 const loopback =
   /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::[1-9]\d{0,4})?\/callback(?:\/[\w-]+)?$/;
 
-function validRedirect(value: unknown) {
+function validRedirect(value: unknown, env: Env) {
   if (typeof value !== "string" || value.length > 512) return false;
-  return value === redirect || (loopback.test(value) && URL.canParse(value));
+  if (value === redirect || (loopback.test(value) && URL.canParse(value)))
+    return true;
+  const url = URL.parse(value);
+  return (
+    !!url &&
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !value.includes("#") &&
+    !!env.MCP_REDIRECT_URIS?.split(",").some((uri) => uri.trim() === value)
+  );
 }
 
-function isRegistered(value: string, uris: string[]) {
-  if (!validRedirect(value)) return false;
+function isRegistered(value: string, uris: string[], env: Env) {
+  if (!validRedirect(value, env)) return false;
   if (uris.includes(value)) return true;
   const u = new URL(value);
   if (!["127.0.0.1", "[::1]"].includes(u.hostname)) return false;
@@ -88,7 +98,7 @@ async function register(req: Request, env: Env) {
     !Array.isArray(uris) ||
     !uris.length ||
     uris.length > 10 ||
-    !uris.every(validRedirect)
+    !uris.every((uri) => validRedirect(uri, env))
   )
     return json({ error: "invalid_redirect_uri" }, 400);
   if (
@@ -177,7 +187,7 @@ async function authorize(req: Request, env: Env, u: URL) {
     check(
       doc.client_id === id &&
         doc.token_endpoint_auth_methods_supported.includes("none") &&
-        doc.redirect_uris.every(validRedirect),
+        doc.redirect_uris.every((uri) => validRedirect(uri, env)),
       "invalid_client",
     );
     await run(
@@ -193,7 +203,7 @@ async function authorize(req: Request, env: Env, u: URL) {
     id,
   );
   check(
-    client && isRegistered(uri, JSON.parse(client.redirects)),
+    client && isRegistered(uri, JSON.parse(client.redirects), env),
     "invalid_redirect_uri",
   );
   check(

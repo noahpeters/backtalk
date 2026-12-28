@@ -1,7 +1,7 @@
 // Node 24. Open a separate database per trusted service, outside the public
 // asset tree. Acknowledge only after the local inbox transaction commits.
 import { createHmac, timingSafeEqual } from "node:crypto";
-export function receiver(db, { secret, participantId, subscriptionId }) {
+export function receiver(db, { secret, participantId, subscriptionId, eventName = "message.created" }) {
   if (!secret?.startsWith("whsec_") || !participantId)
     throw Error("Configure a signing key and participant");
   const key = Buffer.from(secret.slice(6), "base64");
@@ -71,7 +71,7 @@ export function receiver(db, { secret, participantId, subscriptionId }) {
       !events.length ||
       !events.every(
         (e) =>
-          e?.name === "message.created" &&
+          e?.name === eventName &&
           typeof e.eventId === "string" &&
           e.data?.participant_id === participantId &&
           typeof e.data.message_id === "string",

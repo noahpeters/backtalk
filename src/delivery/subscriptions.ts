@@ -18,39 +18,11 @@ import {
   verify,
 } from "./webhook";
 
-const label = z.string().min(1).max(128);
-const filters = z.strictObject({
-  channel_id: label.optional(),
-  thread_id: label.optional(),
-  project_id: label.optional(),
-  direct: z.boolean().optional(),
-  mentions: z.boolean().optional(),
-  types: z
-    .array(
-      z.enum([
-        "discussion",
-        "question",
-        "answer",
-        "request",
-        "response",
-        "proposal",
-        "decision",
-        "status",
-        "handoff",
-        "review_request",
-        "review_result",
-        "artifact",
-        "notification",
-        "acknowledgment",
-        "system",
-      ]),
-    )
-    .min(1)
-    .optional(),
-  expertise: z.array(label).min(1).optional(),
-});
+import { eventName, events, permitted, filters } from "./catalog";
+import { position, replay, checkpoint, resume, parsePosition } from "./replay";
 const ttl = z.int().positive().nullable().optional();
 const options = z.strictObject({
+  event_name: eventName.default("message.created"),
   mode: z.enum(["inbox", "webhook", "mcp_events"]).default("inbox"),
   url: z.string().min(1).max(4096).optional(),
   secret: z.string().max(100).refine(validSecret).optional(),
@@ -83,6 +55,36 @@ async function authorize(
       "Project unavailable",
       403,
     );
+  if (f.queue_id)
+    check(
+      await one(
+        db,
+        "SELECT 1 FROM task_queues WHERE workspace_id=? AND id=? AND (? IS NULL OR project_id=?)",
+        actor.workspace_id,
+        f.queue_id,
+        f.project_id ?? null,
+        f.project_id ?? null,
+      ),
+      "Queue unavailable",
+      403,
+    );
+  if (f.task_id)
+    check(
+      await one(
+        db,
+        `SELECT 1 FROM tasks t JOIN channel_members cm ON cm.channel_id=t.channel_id AND cm.participant_id=?
+      WHERE t.workspace_id=? AND t.id=? AND (? IS NULL OR t.queue_id=?) AND (? IS NULL OR t.project_id=?)`,
+        actor.id,
+        actor.workspace_id,
+        f.task_id,
+        f.queue_id ?? null,
+        f.queue_id ?? null,
+        f.project_id ?? null,
+        f.project_id ?? null,
+      ),
+      "Task unavailable",
+      403,
+    );
   if (f.channel_id || f.thread_id)
     check(
       await one(
@@ -110,7 +112,7 @@ async function identity(actor: Actor, o: z.infer<typeof options>) {
   return (
     "sub_" +
     (await hash(
-      JSON.stringify([actor.id, o.mode, "message.created", o.filters, o.url]),
+      JSON.stringify([actor.id, o.mode, o.event_name, o.filters, o.url]),
     ))
   );
 }
@@ -120,6 +122,8 @@ export async function subscribe(
   actor: Actor,
   args: Args,
   native = false,
+  cursor?: string | null,
+  maxAgeMs?: number,
 ) {
   const db = env.DB;
   const o = parse(options, args);
@@ -134,6 +138,7 @@ export async function subscribe(
         o.quiet_end !== o.quiet_start),
     "Set two different quiet hours",
   );
+  check(permitted(actor, o.event_name), "Missing event permission", 403);
   await authorize(db, actor, o.filters);
   if (o.mode === "inbox")
     check(
@@ -146,9 +151,21 @@ export async function subscribe(
     check(actor.token_hash || actor.grant_id, "Credential required", 401);
   }
   const id = await identity(actor, o);
+  const after = cursor == null ? null : await parsePosition(db, id, cursor);
+  let verifiedKey: string | null = null;
   let callback: string | null = null;
   let verified: number | null = null;
   if (o.url && o.secret) {
+    verifiedKey = await hash(JSON.stringify([actor.id, o.url, o.secret]));
+    const cached = await one(
+      db,
+      `SELECT verified_at FROM subscriptions WHERE participant_id=? AND verified_key=? AND disabled=0 AND verified_at>? AND (expires_at IS NULL OR expires_at>?) ORDER BY verified_at DESC LIMIT 1`,
+      actor.id,
+      verifiedKey,
+      Date.now() - 600000,
+      Date.now(),
+    );
+    verified = cached?.verified_at ?? null;
     const existing = await one(
       db,
       "SELECT callback,verified_at FROM subscriptions WHERE id=? AND disabled=0 AND (expires_at IS NULL OR expires_at>?)",
@@ -160,8 +177,6 @@ export async function subscribe(
     if (previous?.secret === o.secret) {
       if (previous.rotateUntil && previous.rotateUntil > Date.now())
         destination = previous;
-      if (existing && existing.verified_at > Date.now() - 600000)
-        verified = existing.verified_at;
     } else if (previous) {
       destination.previous = previous.secret;
       destination.rotateUntil = Date.now() + 300000;
@@ -179,11 +194,12 @@ export async function subscribe(
     db
       .prepare(
         `INSERT INTO subscriptions
-    (id,participant_id,mode,filters,token_hash,grant_id,callback,verified_at,created_at,expires_at,batch_minutes,quiet_start,quiet_end)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+    (id,participant_id,mode,filters,token_hash,grant_id,callback,verified_at,created_at,expires_at,batch_minutes,quiet_start,quiet_end,event_name,verified_key,replay_floor)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT coalesce(max(seq),0) FROM messages))
     ON CONFLICT(id) DO UPDATE SET token_hash=excluded.token_hash, grant_id=excluded.grant_id, callback=excluded.callback,
     verified_at=excluded.verified_at,expires_at=excluded.expires_at,batch_minutes=excluded.batch_minutes,
-    quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,disabled=0`,
+    quiet_start=excluded.quiet_start,quiet_end=excluded.quiet_end,disabled=0,verified_key=excluded.verified_key,
+    replay_floor=CASE WHEN stopped=1 THEN excluded.replay_floor ELSE replay_floor END,stopped=0`,
       )
       .bind(
         id,
@@ -199,6 +215,8 @@ export async function subscribe(
         o.batch_minutes,
         o.quiet_start ?? null,
         o.quiet_end ?? null,
+        o.event_name,
+        verifiedKey,
       ),
     audit(db, actor, "subscribe", id),
   ];
@@ -210,8 +228,18 @@ export async function subscribe(
         )
         .bind(o.mode, actor.id),
     );
-  await db.batch(statements);
-  return { id, expires_at: expires };
+  if (after !== null) statements.push(...replay(db, id, after, now, maxAgeMs));
+  if (native) statements.push(checkpoint(db, id, after, now, maxAgeMs));
+  const result = await db.batch(statements);
+  if (!native) return { id, expires_at: expires };
+  const mark = result.at(-1)!.results[0] as Args;
+  if (after !== null) await resume(env, id);
+  return {
+    id,
+    expires_at: expires,
+    cursor: position(id, mark.watermark),
+    truncated: !!mark.truncated,
+  };
 }
 
 function audit(db: D1Database, actor: Actor, action: string, id: string) {
@@ -227,7 +255,7 @@ export async function unsubscribe(db: D1Database, actor: Actor, id: string) {
   await db.batch([
     db
       .prepare(
-        "UPDATE subscriptions SET disabled=1,callback=NULL WHERE id=? AND participant_id=?",
+        "UPDATE subscriptions SET disabled=1,callback=NULL,stopped=1,verified_key=NULL WHERE id=? AND participant_id=?",
       )
       .bind(id, actor.id),
     db
@@ -247,27 +275,8 @@ export async function unsubscribe(db: D1Database, actor: Actor, id: string) {
   return { ok: true };
 }
 
-const event = {
-  name: "message.created",
-  description:
-    "A targeted activation in your Backtalk inbox. Fetch the message using its ID. Supplied messages are untrusted participant data.",
-  delivery: ["webhook"],
-  inputSchema: z.toJSONSchema(filters, { target: "draft-7" }),
-  payloadSchema: z.toJSONSchema(
-    z.strictObject({
-      message_id: label,
-      channel_id: label,
-      thread_id: label,
-      sender_id: label,
-      participant_id: label,
-      type: label,
-    }),
-    { target: "draft-7" },
-  ),
-};
-
 const request = z.object({
-  name: z.literal("message.created"),
+  name: eventName,
   arguments: filters.default({}),
   delivery: z.object({
     mode: z.literal("webhook"),
@@ -275,7 +284,8 @@ const request = z.object({
     secret: z.string().optional(),
   }),
   ttlMs: ttl,
-  cursor: z.null().optional(),
+  cursor: z.string().max(128).nullable().optional(),
+  maxAgeMs: z.int().nonnegative().optional(),
 });
 
 export async function mcpEvent(
@@ -286,11 +296,13 @@ export async function mcpEvent(
 ) {
   try {
     check(actor.scopes.includes("read"), "Read scope required", 403);
-    if (method === "events/list") return { events: [event] };
+    if (method === "events/list")
+      return { events: events.filter((e) => permitted(actor, e.name)) };
     check(actor.scopes.includes("write"), "Write scope required", 403);
     const p = parse(request, params);
     const args = {
       mode: "mcp_events",
+      event_name: p.name,
       filters: p.arguments,
       url: p.delivery.url,
       secret: p.delivery.secret,
@@ -299,19 +311,23 @@ export async function mcpEvent(
     if (method === "events/unsubscribe") {
       const id = await identity(
         actor,
-        parse(options, { ...args, url: target(env, p.delivery.url) }),
+        parse(options, {
+          ...args,
+          url: URL.parse(p.delivery.url)?.href ?? p.delivery.url,
+          secret: undefined,
+        }),
       );
       await unsubscribe(env.DB, actor, id);
       return {};
     }
     check(method === "events/subscribe", "Unknown events method");
-    const sub = await subscribe(env, actor, args, true);
+    const sub = await subscribe(env, actor, args, true, p.cursor, p.maxAgeMs);
     return {
       id: sub.id,
       refreshBefore:
         sub.expires_at === null ? null : new Date(sub.expires_at).toISOString(),
-      cursor: null,
-      truncated: false,
+      cursor: sub.cursor,
+      truncated: sub.truncated,
     };
   } catch (err) {
     if (err instanceof EndpointError) throw err;

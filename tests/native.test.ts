@@ -180,7 +180,11 @@ it("advertises MCP Events on both protocol paths, validates metadata, schema and
     result: { resultType: "complete", capabilities: { events: {} } },
   });
   expect(await (await rpc(owner, "events/list")).json()).toMatchObject({
-    result: { events: [{ name: "message.created" }] },
+    result: {
+      events: expect.arrayContaining([
+        expect.objectContaining({ name: "message.created" }),
+      ]),
+    },
   });
   expect(
     (await rpc(owner, "ping", {}, { Origin: "https://other.test" })).status,
@@ -201,6 +205,11 @@ it("advertises MCP Events on both protocol paths, validates metadata, schema and
 it("enforces PKCE, exact redirect and audience, rotates refresh tokens and detects reuse", async () => {
   expect((await dcr("https://attacker.test/callback")).status).toBe(400);
   expect((await dcr("http://127.0.0.1:4177/callback")).status).toBe(201);
+  f.env.MCP_REDIRECT_URIS = "https://client.example/oauth/finish";
+  expect((await dcr("https://client.example/oauth/finish")).status).toBe(201);
+  expect(
+    (await dcr("https://client.example/oauth/finish?next=bad")).status,
+  ).toBe(400);
   expect(
     (
       await request(authorizePath(), {
@@ -315,7 +324,10 @@ it("accepts only pinned CIMD metadata and binds a native subscription and task c
     const sub = await (
       await rpc(access_token, "events/subscribe", params)
     ).json<Args>();
-    expect(sub.result).toMatchObject({ id: expect.any(String), cursor: null });
+    expect(sub.result).toMatchObject({
+      id: expect.any(String),
+      cursor: expect.any(String),
+    });
     expect((await call(access_token, "subscriptions")).items[0].mode).toBe(
       "mcp_events",
     );

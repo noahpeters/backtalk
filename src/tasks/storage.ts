@@ -8,7 +8,7 @@ import {
   type Context,
 } from "../shared";
 import { list, page, member, resource, validateMembers } from "../access";
-import { send } from "../messages";
+import { send, type Activity } from "../messages";
 const json = JSON.stringify;
 const arrays = [
   "criteria",
@@ -236,7 +236,19 @@ export const guard = (c: Context, query: string, ...args: unknown[]) =>
     )
     .bind(...args);
 
+// These names come only from validated state changes. Never derive them from
+// participant content, arbitrary status messages or client-supplied payloads.
+type TaskSignal =
+  | "task.available"
+  | "task.assigned"
+  | "task.blocked"
+  | "task.completed"
+  | "review.requested"
+  | "review.result";
+
 type Event = {
+  signal?: TaskSignal;
+  dependencyId?: string;
   action: string;
   detail?: string;
   checks?: D1PreparedStatement[];
@@ -246,6 +258,29 @@ type Event = {
   type?: string;
   key?: string;
 };
+async function targets(c: Context, t: Args, event: Event) {
+  // A creator or submitter can lose access during a long-running task.
+  // Preserve the transition even if nobody can currently receive the event.
+  const ids = event.recipients ?? [];
+  if (event.signal === "task.completed") ids.push(t.creator_id);
+  if (event.signal === "task.blocked" || event.signal === "review.result") {
+    ids.push(t.creator_id);
+    if (t.assignee_id) ids.push(t.assignee_id);
+  }
+  if (!ids.length) return [];
+  const members = await all(
+    c.db,
+    `SELECT p.id FROM participants p
+    JOIN channel_members m ON m.participant_id=p.id AND m.channel_id=?
+    WHERE p.workspace_id=? AND p.revoked=0 AND p.id<>?
+    AND p.id IN (SELECT value FROM json_each(?))`,
+    t.channel_id,
+    c.actor.workspace_id,
+    c.actor.id,
+    json(ids),
+  );
+  return members.map((p) => p.id);
+}
 export async function save(c: Context, t: Args, event: Event) {
   const { db, actor } = c,
     now = Date.now(),
@@ -299,14 +334,31 @@ export async function save(c: Context, t: Args, event: Event) {
   try {
     if (event.silent) await db.batch(statements());
     else {
+      const recipients = await targets(c, t, event);
+      const activity: Activity | undefined = event.signal
+        ? {
+            name: event.signal,
+            task_id: t.id,
+            project_id: t.project_id,
+            queue_id: t.queue_id,
+            status: t.status,
+            ...(event.dependencyId
+              ? { dependency_id: event.dependencyId }
+              : {}),
+          }
+        : undefined;
       const result = await send(
         c,
         {
           channel_id: t.channel_id,
           reply_to: t.thread_id ?? undefined,
           type: event.type ?? "status",
-          recipients: event.recipients ?? [],
-          expects_response: !!event.recipients?.length,
+          recipients,
+          expects_response:
+            recipients.length > 0 &&
+            (event.type === "request" ||
+              event.type === "review_request" ||
+              event.signal === "task.blocked"),
           content:
             event.action +
             " · " +
@@ -321,6 +373,7 @@ export async function save(c: Context, t: Args, event: Event) {
           idempotency_key: event.key,
         },
         statements,
+        activity,
       );
       if (result.duplicate) return task(c, result.payload.task_id);
     }

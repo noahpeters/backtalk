@@ -1,3 +1,4 @@
+import { eventName, filters } from "../delivery/catalog";
 import { taskSpecs, taskReads } from "../tasks/fields";
 import { z } from "zod";
 import { execute } from "../core";
@@ -73,14 +74,6 @@ const status = z.enum([
   "declined",
   "cancelled",
 ]);
-const filters = z.strictObject({
-  ...filter,
-  thread_id: str.optional(),
-  types: z.array(type).optional(),
-  mentions: bool.optional(),
-  direct: bool.optional(),
-  expertise: strings.optional(),
-});
 const profileSchema = z.strictObject({
   id: str.min(1).regex(/\S/),
   name: str.optional(),
@@ -237,6 +230,7 @@ const catalog = [
     "subscribe",
     "Create a filtered inbox feed. For automatic ChatGPT monitoring use native MCP Events instead.",
     {
+      event_name: eventName.optional(),
       filters: filters.optional(),
       ttl_ms: int.optional(),
     },

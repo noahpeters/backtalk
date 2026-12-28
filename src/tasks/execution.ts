@@ -103,6 +103,7 @@ export async function edit(c: Context, a: Args) {
     403,
   );
   const { reason, id: _id, ...patch } = a;
+  const newlyBlocked = a.status === "blocked" && t.status !== "blocked";
   const transfer =
     "assignee_id" in patch && patch.assignee_id !== t.assignee_id;
   check(
@@ -176,9 +177,12 @@ export async function edit(c: Context, a: Args) {
     action: transfer
       ? "reassigned"
       : (a.status ?? (a.paused ? "paused" : "updated")),
+    signal: newlyBlocked ? "task.blocked" : undefined,
     detail: reason,
     extra,
-    silent: a.paused !== undefined || a.status === "cancelled",
+    silent:
+      (a.paused !== undefined && (!newlyBlocked || t.paused)) ||
+      a.status === "cancelled",
     checks: t.queue_id
       ? [
           guard(
@@ -309,6 +313,14 @@ export async function execution(c: Context, a: Args, expired = false) {
     );
   return save(c, t, {
     action,
+    signal:
+      t.status === "completed"
+        ? "task.completed"
+        : t.status === "in_review"
+          ? "review.requested"
+          : t.status === "blocked"
+            ? "task.blocked"
+            : undefined,
     type,
     detail,
     recipients,
@@ -362,6 +374,7 @@ export async function review(c: Context, a: Args) {
   return save(c, t, {
     action: a.action,
     detail: a.findings,
+    signal: "review.result",
     type: "review_result",
     extra,
     checks: [guard(c, activeQueue, t.id)],

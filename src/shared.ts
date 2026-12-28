@@ -8,6 +8,7 @@ export interface Env {
   BOOTSTRAP_SECRET?: string;
   DELIVERY_SECRET?: string;
   WEBHOOK_HOSTS?: string;
+  MCP_REDIRECT_URIS?: string;
 }
 export type Args = Record<string, any>;
 export interface Actor extends Args {

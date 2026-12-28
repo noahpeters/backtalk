@@ -1,9 +1,13 @@
 import { Miniflare } from "miniflare";
 import { readdirSync, readFileSync } from "node:fs";
 import type { Env } from "../src/shared";
-export async function fixture() {
+export async function fixture(
+  resourcePersistencePath?: string,
+  reopen = false,
+) {
   const mf = new Miniflare({
     cf: false,
+    resourcePersistencePath,
     telemetry: { enabled: false },
     workers: [
       {
@@ -29,7 +33,7 @@ export async function fixture() {
     ],
   });
   const db = (await mf.getD1Database("DB")) as unknown as D1Database;
-  for (const path of readdirSync("migrations")
+  for (const path of (reopen ? [] : readdirSync("migrations"))
     .filter((f) => f.endsWith(".sql"))
     .sort()) {
     const sql = readFileSync("migrations/" + path, "utf8")

@@ -178,7 +178,7 @@ it("verifies callbacks, canonicalizes filters, rotates keys, filters activation,
       channel_id: channel,
       participant_id: recipient.actor.id,
     },
-    cursor: null,
+    cursor: expect.any(String),
   });
   expect(event.text).not.toContain("Private content");
   expect(event.headers.get("x-mcp-subscription-id")).toBe(s.id);
@@ -406,4 +406,97 @@ it("routes a direct question and its answer to different signed MCP callbacks wi
   expect(trace.activated_at).toBeTruthy();
   expect(trace.processed_at).toBeTruthy();
   expect(trace.responded_at).toBeTruthy();
+});
+
+it("replays missed and interrupted deliveries after expiry without skipping earlier attempts", async () => {
+  const p = args();
+  const start = await rpc(p);
+  const first = await insert();
+  const firstEvent = queue.shift()!;
+  const second = await insert();
+  await drain();
+  const received = requests.at(-1)!.body;
+  expect(received.data.message_id).toBe(second);
+  expect(received.cursor).toBe(start.cursor);
+  await run(f.db, "UPDATE subscriptions SET expires_at=1");
+  await drain([firstEvent]);
+  await recover(f.env);
+  const third = await insert();
+  await insert(1, []);
+  expect(queue).toHaveLength(0);
+  const renewed = await rpc({ ...p, cursor: received.cursor });
+  expect(renewed).toMatchObject({
+    id: start.id,
+    cursor: start.cursor,
+    truncated: false,
+  });
+  expect(queue).toHaveLength(2);
+  expect(queue).toContain(firstEvent);
+  await drain();
+  const notifications = requests
+    .filter((r) => r.body.eventId)
+    .map((r) => r.body.data.message_id);
+  expect(notifications.sort()).toEqual([first, second, third].sort());
+  const advanced = await rpc({ ...p, cursor: start.cursor });
+  expect(advanced.cursor).not.toBe(start.cursor);
+  expect(queue).toHaveLength(0);
+  await expect(
+    rpc({ ...p, name: "message.mentioned", cursor: start.cursor }),
+  ).rejects.toMatchObject({ code: -32602 });
+  await expect(
+    rpc({ ...p, cursor: start.cursor + "garbage" }),
+  ).rejects.toMatchObject({ code: -32602 });
+  await rpc(p, "events/unsubscribe");
+  await insert();
+  const restarted = await rpc({ ...p, cursor: advanced.cursor });
+  expect(restarted.truncated).toBe(true);
+  expect(queue).toHaveLength(0);
+});
+
+it("limits replay by age, rechecks access and never replays terminal webhook failures", async () => {
+  const p = args();
+  const start = await rpc(p);
+  status = 413;
+  await insert();
+  await drain();
+  await run(f.db, "UPDATE subscriptions SET expires_at=1");
+  await insert();
+  await run(f.db, "UPDATE inbox SET created_at=1");
+  const renewed = await rpc({ ...p, cursor: start.cursor, maxAgeMs: 1000 });
+  expect(renewed.truncated).toBe(true);
+  expect(queue).toHaveLength(0);
+  await run(
+    f.db,
+    "DELETE FROM channel_members WHERE participant_id=?",
+    recipient.actor.id,
+  );
+  await expect(rpc({ ...p, cursor: start.cursor })).rejects.toMatchObject({
+    code: -32003,
+  });
+  f.env.WEBHOOK_HOSTS = "";
+  expect(await rpc(p, "events/unsubscribe")).toEqual({});
+});
+
+it("shares challenge verification only for the same principal, destination and key and scopes event names", async () => {
+  const p = args();
+  await rpc(p);
+  await rpc({ ...p, name: "message.mentioned" });
+  expect(requests).toHaveLength(1);
+  const actor = { ...recipient.actor, scopes: ["read", "write"] };
+  const result = (await mcpEvent(f.env, actor, "events/list", {})) as Args;
+  expect(result.events.map((e: Args) => e.name)).not.toContain(
+    "task.available",
+  );
+  await expect(
+    mcpEvent(f.env, actor, "events/subscribe", {
+      ...p,
+      name: "task.available",
+    }),
+  ).rejects.toMatchObject({ code: -32003 });
+  await expect(
+    rpc({ ...p, arguments: { queue_id: "missing" } }),
+  ).rejects.toMatchObject({ code: -32003 });
+  await expect(
+    rpc({ ...p, arguments: { task_id: "missing" } }),
+  ).rejects.toMatchObject({ code: -32003 });
 });

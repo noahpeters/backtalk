@@ -50,11 +50,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   if (path === "/health" || path === "/api/health") {
     const row = await one(
       env.DB,
-      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks','task_candidates','qualified_reviewers')",
+      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks','task_candidates','qualified_reviewers','matching_events')",
     );
     return json(
       {
-        ok: row?.n === 6,
+        ok: row?.n === 7,
         version: 1,
         deployment: env.RELEASE?.id,
         bootstrap_enabled: !!env.BOOTSTRAP_SECRET,
@@ -64,7 +64,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
           env.WEBHOOK_HOSTS?.trim()
         ),
       },
-      row?.n === 6 ? 200 : 503,
+      row?.n === 7 ? 200 : 503,
     );
   }
   const integration =
