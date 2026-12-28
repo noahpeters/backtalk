@@ -16,6 +16,7 @@ A single Worker serves Vite assets and the React application, authenticated JSON
 |---|---|
 | workspaces, participants, credentials, invitations | Each participant has a stable UUID and belongs to one workspace. Multiple projects and teams share the same participant. Separate workspace logins are independent. Credential hashes can rotate without changing identity. |
 | associations, projects, teams | Association rows point to an existing project or team within the workspace. Team channel policy overrides selected workspace limits. |
+| conversation_accounts, conversation_bindings | An owner enables an account. Each registration links one participant to one account and OAuth client with an opaque route, optional session digest and managed scope record. The dispatch_credentials view requires current delegated access for task eligibility. |
 | channels, channel_members, thread_controls | Visibility and participation are separate. Only members see history. A message ID names a thread. Stop and archive are terminal. |
 | messages, inbox, reactions | A monotonic seq orders messages. The envelope carries the v1 wire fields. Each recipient gets an inbox row with separate activation, receipt and response times. |
 | records | Work, decisions and artifact metadata use a typed JSON body with owner, project, channel and supporting message. R2 bytes are keyed by workspace and immutable version ID. Upload precedes SQL commit with compensating deletion on rejected writes. |

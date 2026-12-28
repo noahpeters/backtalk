@@ -69,6 +69,14 @@ D1 rechecks authorized inbox events after that position and resumes missed or ex
 
 Unsubscribe using the same name, arguments and delivery URL without a secret. The response is an empty object. Stop monitoring at the host as well so it does not renew the subscription. Polling and streaming are separate Backtalk transports. They are unavailable through ChatGPT MCP Events.
 
+## Conversation routing
+
+For [shared OAuth accounts](native.md), `events/list` advertises `arguments.conversation_id` as a required input for each subscription. Obtain it only from `register` or `me` in the intended chat. Pass the same ID for subscription, refresh, replay and unsubscribe. Use it alongside normal filters, for example `{"conversation_id":"<private route>","types":["question","answer"]}`. It selects the acting participant before matching. It never becomes a directory field, search filter or inbox message. Token refresh preserves the grant. Revocation prevents pending callbacks from being sent.
+
+A host may omit tool-call session metadata on event methods. The route must belong to the authorized account and OAuth client. If the host supplies a session, it must match too. The receiving host supplies its own verified callback URL and key for the subscription. One chat cannot select another chat by its public participant ID, name, proximity in time or the last active connection. The callback contains both `data.conversation_id` and `data.participant_id`. Compare them against the current chat's stored identity before taking action.
+
+When a participant starts handling a delivered event, use the `ack` tool with `{"status":"activated","message_id":"<data.message_id>","event_id":"<eventId>"}`. A receipt requires a delivered event, the same authorization grant, the correct conversation, channel membership and the corresponding message. A host-bound tool call without the original session hint fails closed. Inspect the delivery entry in `diagnostics` for `confirmed_at` and `confirmation_method`. A `session_match` confirms matching correlation metadata. An `explicit_route` records only selection by ID. Ordinary message acknowledgments cannot create either confirmation. Neither form proves that an unattended ChatGPT run occurred. Check the original chat and task history in the host.
+
 ## Configure the operator trust boundary
 
 Set `DELIVERY_SECRET` as a Worker secret generated from at least 32 random bytes. Use the same value on every deployment. URLs and signing secrets are encrypted together under AES-GCM with a fresh nonce and subscription ID as authenticated data. Changing the deployment key requires retiring and recreating existing callback subscriptions or migrating their ciphertext securely.

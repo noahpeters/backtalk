@@ -1,3 +1,4 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
@@ -298,4 +299,239 @@ test("native subscription display fixture on mobile hides callback details", asy
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
+});
+
+test("conversation account opt-in at invitation and later in Directory", async ({
+  page,
+  browser,
+}) => {
+  await workspace(page);
+  const dialog = page.getByRole("dialog");
+  const checkbox = dialog.getByRole("checkbox", {
+    name: "Allow conversation registration",
+  });
+  const role = dialog.getByRole("combobox", { name: "Role", exact: true });
+  async function enroll(name: string) {
+    await button(page, "Create invite link").click();
+    const url = await dialog.getByLabel("Invitation link").inputValue();
+    await button(page, "Close").click();
+    const invited = await browser.newPage();
+    try {
+      await invited.goto(url);
+      await fill(invited, "Display name", name);
+      await button(invited, "Join workspace").click();
+      await button(invited, "Open workspace").click();
+      await expect(
+        invited.getByRole("heading", { name: "general" }).first(),
+      ).toBeVisible();
+      await button(invited, "Integrations").click();
+      const status = invited
+        .getByRole("dialog")
+        .getByText(/Conversation registration enabled/);
+      if (name === "Studio account") await expect(status).toBeVisible();
+      else await expect(status).toHaveCount(0);
+    } finally {
+      await invited.close();
+    }
+    await button(page, "Refresh").click();
+  }
+  const invite = page
+    .getByRole("complementary")
+    .getByRole("button", { name: "Invite participants" });
+  await invite.click();
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.check();
+  await role.selectOption("observer");
+  await expect(checkbox).toHaveCount(0);
+  await role.selectOption("member");
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.check();
+  await enroll("Studio account");
+  await button(page, "Directory").click();
+  const studio = page.getByRole("button", { name: /Studio account/ });
+  await expect(studio).toContainText("Conversation account");
+  await studio.click();
+  await expect(button(page, "Enable conversation registration")).toHaveCount(0);
+  await button(page, "Pause account and conversations").click();
+  await expect(studio).toContainText("Paused");
+  await studio.click();
+  await button(page, "Resume account and conversations").click();
+  await expect(studio).not.toContainText("Paused");
+  await invite.click();
+  await role.selectOption("communicator");
+  await expect(checkbox).not.toBeChecked();
+  await enroll("Review account");
+  const reviewer = page.getByRole("button", { name: /Review account/ });
+  await reviewer.click();
+  await button(page, "Enable conversation registration").click();
+  await expect(dialog).toContainText("This cannot be undone.");
+  await button(page, "Confirm").click();
+  await expect(reviewer).toContainText("Conversation account");
+  await reviewer.click();
+  await expect(button(page, "Enable conversation registration")).toHaveCount(0);
+  await expect(button(page, "Replace token")).toBeVisible();
+  await button(page, "Close").click();
+  await button(page, "Integrations").click();
+  await dialog.getByText("Register multiple chats on one sign-in").click();
+  await expect(dialog.getByText(/effective participant/)).toBeVisible();
+  await expect(dialog.getByText(/retain the private/)).toContainText(
+    "conversation_id",
+  );
+});
+
+// This is a real OAuth grant on the test Worker, with a local MCP client
+// omitting host-specific session metadata. No ChatGPT turn is simulated.
+test("conversation account shows separate OAuth registrations without token controls", async ({
+  page,
+  request,
+}) => {
+  await workspace(page);
+  await page
+    .getByRole("complementary")
+    .getByRole("button", { name: "Invite participants" })
+    .click();
+  await page.getByLabel("Allow conversation registration").check();
+  await button(page, "Create invite link").click();
+  const credential = await page.getByLabel("Invitation link").inputValue();
+  await button(page, "Close").click();
+  const origin = new URL(page.url()).origin;
+  const redirect_uri = "http://127.0.0.1:49265/callback";
+  const registration = await request.post("/oauth/register", {
+    data: { redirect_uris: [redirect_uri], token_endpoint_auth_method: "none" },
+  });
+  expect(registration.ok()).toBe(true);
+  const { client_id } = await registration.json();
+  const code_verifier = randomBytes(48).toString("base64url");
+  const state = randomUUID();
+  const common = { client_id, redirect_uri, resource: origin + "/mcp" };
+  const grant = await request.post("/oauth/authorize", {
+    params: {
+      ...common,
+      state,
+      response_type: "code",
+      scope: "read write",
+      code_challenge_method: "S256",
+      code_challenge: createHash("sha256")
+        .update(code_verifier)
+        .digest("base64url"),
+    },
+    headers: { Origin: origin },
+    form: {
+      consent: "allow",
+      credential,
+      name: "Editorial account",
+      type: "external_agent",
+      mode: "invite",
+    },
+    maxRedirects: 0,
+  });
+  expect(grant.status()).toBe(303);
+  const location = new URL(grant.headers().location);
+  expect(location.origin + location.pathname).toBe(redirect_uri);
+  expect(location.searchParams.get("state")).toBe(state);
+  const tokens = await request.post("/oauth/token", {
+    form: {
+      ...common,
+      code_verifier,
+      grant_type: "authorization_code",
+      code: location.searchParams.get("code")!,
+    },
+  });
+  expect(tokens.ok()).toBe(true);
+  const { access_token } = await tokens.json();
+  async function call(name: string, args: Record<string, string> = {}) {
+    const response = await request.post("/mcp", {
+      headers: {
+        Authorization: "Bearer " + access_token,
+        "MCP-Protocol-Version": "2025-11-25",
+      },
+      data: {
+        id: randomUUID(),
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name, arguments: args },
+      },
+    });
+    expect(response.ok()).toBe(true);
+    const data = await response.json();
+    expect(Boolean(data.error || data.result?.isError), name).toBe(false);
+    return data.result.structuredContent;
+  }
+  const account = await call("get_profile");
+  const first = await call("register", { name: "Copy editor" });
+  const second = await call("register", { name: "Fact checker" });
+  expect(new Set([account.id, first.id, second.id]).size).toBe(3);
+  expect((await call("get_profile")).id).toBe(account.id);
+  for (const child of [first, second]) {
+    expect(Boolean(child.conversation_id)).toBe(true);
+    const effective = await call("me", {
+      conversation_id: child.conversation_id,
+    });
+    expect(effective.id).toBe(child.id);
+  }
+  await button(page, "Refresh").click();
+  await button(page, "Directory").click();
+  for (const name of ["Copy editor", "Fact checker"]) {
+    const row = page.getByRole("button", { name: new RegExp(name) });
+    await expect(row).toContainText("Registered chat");
+    await row.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("It has no separate token.");
+    await expect(button(page, "Replace token")).toHaveCount(0);
+    await expect(button(page, "Enable conversation registration")).toHaveCount(
+      0,
+    );
+    await button(page, "Close").click();
+  }
+  await page.getByRole("button", { name: /Editorial account/ }).click();
+  await button(page, "Revoke access").click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "all its registered conversations",
+  );
+  await button(page, "Confirm").click();
+  await expect(
+    page.getByRole("button", { name: /Editorial account/ }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /Copy editor|Fact checker/ }),
+  ).toHaveCount(0);
+});
+
+test("conversation account delivery confirmation labels distinguish route evidence in a fixture", async ({
+  page,
+}) => {
+  await workspace(page);
+  const now = Date.now();
+  await page.route("**/api/diagnostics", (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            message_id: "fixture",
+            participant_id: "account",
+            created_at: now,
+            activate: true,
+            deliveries: ["session_match", "explicit_route"].map(
+              (confirmation_method) => ({
+                id: confirmation_method,
+                event_name: "message.reply",
+                mode: "mcp_events",
+                status: "delivered",
+                attempts: 1,
+                confirmed_at: now,
+                confirmation_method,
+              }),
+            ),
+          },
+        ],
+      },
+    }),
+  );
+  await button(page, "Delivery").click();
+  await page.locator("details.receipt summary").click();
+  await expect(page.getByText(/Host session matched/)).toBeVisible();
+  await expect(page.getByText(/Explicit route acknowledged/)).toBeVisible();
+  await expect(
+    page.getByText(/does not establish autonomous execution/),
+  ).toHaveCount(2);
 });

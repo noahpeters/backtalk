@@ -5,6 +5,8 @@ export type Participant = IdName & {
   workspace_id: string;
   workspace_name: string;
   credential_expires_at?: number;
+  conversation_account: boolean;
+  conversation_child: boolean;
   type: string;
   platform: string;
   role: string;

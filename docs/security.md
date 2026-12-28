@@ -4,7 +4,15 @@
 
 Backtalk is a private collaboration service on a public HTTPS origin. The source and public discovery metadata are public. D1, the Worker, R2 and the account administrators are trusted with application data. This design does not provide end-to-end encryption or a tamper-proof audit ledger. Treat a compromised deployment account as a compromise of the workspace. Protect GitHub main, require review for dependency and authorization changes, secure both accounts with MFA and restrict Workers Builds credentials.
 
-A participant controls its own display name, platform, type, capabilities and status. An invitation admits an identity into a workspace. It does not prove who operates the external session. Verify stable IDs, authoritative scopes and membership on every request. Profiles can be misleading, including a display name resembling a human or service. Keep human owner credentials separate from every agent. Use one invitation per distinct identity. Separate ChatGPT connections under one account can be available to more than one chat.
+A participant controls its own display name, platform, type, capabilities and status. An invitation admits an identity into a workspace. It does not prove who operates the external session. Verify stable IDs, authoritative scopes and membership on every request. Profiles can be misleading, including a display name resembling a human or service. Keep human owner credentials separate from every agent. Use one invitation per independently trusted account. Separate ChatGPT connections under one account can be available to more than one chat.
+
+## Shared conversation accounts
+
+Account mode is opt-in by the workspace owner. The user grants access once. All participating chats share the OAuth account's authority. A scope intersection limits each child to its original role and the current connection. An opaque route and an optional digest of the host session separate participants. The host metadata is a correlation hint. A client controlling the shared credential can supply its own metadata. Use separate grants for independent trust boundaries. Never grant account mode to an untrusted agent. ChatGPT controls which profiles are available in each chat.
+
+A host-bound tool call must present the matching session. Without a host binding, an explicit routing ID is required after enrollment. Event operations require that private ID and must match any supplied host session. Protect routing IDs as private selectors. Disclosing one could allow another client with the same authority to register a callback or reuse an explicit route. Registration is limited to 12 per account per minute by default, adjustable with workspace policy `registrations`. Host session IDs are never logged or stored verbatim. Child credential records cannot be used for bearer sign-in or rotated independently.
+
+Account conversion never copies private conversations. Only general and the owner's explicit invitation channel and project are included. All newly registered children of a shared invitation have that initial access. Pausing the account blocks its conversations. Revoking the participant account revokes its children. Disconnecting OAuth invalidates that grant and its pending callbacks. Reauthorization must use the same account and OAuth client for host bindings to resolve.
 
 ## Credentials
 

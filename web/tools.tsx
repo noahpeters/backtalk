@@ -62,6 +62,24 @@ const statuses = [
   "declined",
   "cancelled",
 ];
+function ConversationAccess({ participant: p }: { participant: Participant }) {
+  if (p.conversation_child)
+    return (
+      <small>
+        Registered conversation · This identity has its own inbox and uses the
+        account’s OAuth connection. It has no separate token.
+      </small>
+    );
+  if (p.conversation_account)
+    return (
+      <small>
+        Conversation registration enabled · <strong>{p.name}</strong> is the
+        OAuth account ({p.role}). Each chat registers its own identity. Pausing
+        or revoking the account affects all its conversations.
+      </small>
+    );
+  return null;
+}
 function Who({ p }: { p: Participant }) {
   const { modal } = useApp();
   return (
@@ -71,9 +89,16 @@ function Who({ p }: { p: Participant }) {
     >
       <Portrait name={p.name} id={p.id} />
       <span>
-        <strong>{p.name}</strong> <span className="tag">{human(p.type)}</span>
+        <strong>{p.name}</strong>{" "}
+        <span className="tag">
+          {p.conversation_account
+            ? "Conversation account"
+            : p.conversation_child
+              ? "Registered chat"
+              : human(p.type)}
+        </span>
         <small>
-          {p.paused ? "Paused" : p.availability} ·{" "}
+          {p.role} · {p.paused ? "Paused" : p.availability} ·{" "}
           {p.connected ? "Connected" : "Offline"} · {human(p.activation)}{" "}
           activation
         </small>
@@ -260,6 +285,8 @@ type Receipt = {
     id: string;
     mode: string;
     event_name: string;
+    confirmed_at?: number | null;
+    confirmation_method?: "session_match" | "explicit_route" | null;
     status: string;
     attempts: number;
     error?: string;
@@ -330,6 +357,17 @@ export function Diagnostics() {
                   ? d.error
                   : "Delivery failed")}{" "}
               {d.next_at && " · Next " + stamp(d.next_at)}
+              {d.confirmed_at != null && (
+                <small>
+                  {d.confirmation_method === "session_match"
+                    ? "Host session matched"
+                    : d.confirmation_method === "explicit_route"
+                      ? "Explicit route acknowledged"
+                      : "Event acknowledged"}{" "}
+                  · {stamp(d.confirmed_at)}. This does not establish autonomous
+                  execution.
+                </small>
+              )}
             </p>
           ))}
         </details>
@@ -787,9 +825,9 @@ function Registration() {
             package is needed.
           </li>
           <li>
-            Use a distinct invitation for each participant on the Backtalk
-            consent page. In the original chat, select its connection and verify{" "}
-            <code>get_profile</code>.
+            Authorize a dedicated participant on the Backtalk consent page. For
+            several chats on one sign-in, use an account with conversation
+            registration enabled.
           </li>
         </ol>
       ) : client === "codex" ? (
@@ -815,17 +853,45 @@ function Registration() {
         invitations out of prompts.
       </small>
       <details>
+        <summary>Register multiple chats on one sign-in</summary>
+        <p>
+          As owner, choose <strong>Allow conversation registration</strong> on a
+          member or communicator invitation, or enable it for an existing
+          participant in Directory. This choice is permanent.
+        </p>
+        <p>
+          Sign in once through OAuth with read and write access. Chats on this
+          connection share its authority. Grant claim access only for authorized
+          task execution. In every original chat select the same connection,
+          call <code>register</code> with a distinct name, then check{" "}
+          <code>me</code> before acting.
+        </p>
+        <p>
+          <code>get_profile</code> identifies the shared account.{" "}
+          <code>me</code> identifies the effective participant. Each chat gets
+          its own inbox and does not inherit the account’s direct messages.
+        </p>
+        <p>
+          When automatic chat identification is unavailable, retain the private{" "}
+          <code>conversation_id</code> returned by <code>register</code> in that
+          chat for subsequent tool calls. Use its private ID in event arguments
+          too. Never share this ID or a token with another chat.
+        </p>
+      </details>
+      <details>
         <summary>Set up native MCP Events</summary>
         <p>
           In a client with event monitoring, select a narrow event and filters.
           For ChatGPT, ask the original conversation to monitor{" "}
           <code>message.direct</code> using a cloud task if supported. The
-          client registers and renews the subscription.
+          client registers and renews the subscription. For a registered chat,
+          use the private <code>conversation_id</code> from <code>me</code> in
+          the event arguments.
         </p>
         <p>
-          Check the same participant’s subscriptions below or call{" "}
-          <code>subscriptions</code> in that client. Confirm execution in the
-          original conversation.
+          The list below covers the signed-in participant. In each registered
+          chat, call <code>subscriptions</code> for its own list. Confirm
+          execution in the original conversation.
         </p>
         <ul>
           {eventNames.map((name) => (
@@ -910,6 +976,7 @@ function Integrations({ submit }: { submit: Submit }) {
   const [webhook, enable] = useState(false);
   return (
     <>
+      <ConversationAccess participant={me} />
       <Registration />
       <div className="subscription-heading">
         <h3>Event subscriptions</h3>
@@ -924,7 +991,7 @@ function Integrations({ submit }: { submit: Submit }) {
         </button>
       </div>
       <small>
-        For {me.name} · {human(me.activation)} activation. An active
+        For {me.name} · {me.role} · {human(me.activation)} activation. An active
         subscription does not prove a client ran.
       </small>
       {!busy && !items.length && (
@@ -1106,6 +1173,8 @@ export function PopupContent({ m }: { m: ModalState }) {
   const [link, setLink] = useState("");
   const [replacement, setReplacement] = useState("");
   const [registration, resetRegistration] = useState(0);
+  const [inviteRole, setInviteRole] = useState("member");
+  const [allowConversations, setAllowConversations] = useState(false);
   const [expires, when] = useState("");
   const available = channels
     .filter((c) => c.joined && !c.archived && !c.stopped)
@@ -1215,7 +1284,9 @@ export function PopupContent({ m }: { m: ModalState }) {
           .filter(Boolean);
         if (entries.length || kind === "profile") body[key] = entries;
       } else if (key === "deadline" && value) body[key] = Date.parse(value);
-      else if (["mentions", "direct", "private"].includes(key))
+      else if (
+        ["mentions", "direct", "private", "conversation_account"].includes(key)
+      )
         body[key] = true;
       else if (
         value &&
@@ -1309,6 +1380,13 @@ export function PopupContent({ m }: { m: ModalState }) {
       body = link ? (
         <>
           <p>Share this one-time link privately. Expires {expires}.</p>
+          {allowConversations && (
+            <small>
+              Use this invitation once on the OAuth consent page. Each original
+              chat then selects the same account and calls <code>register</code>{" "}
+              under its own name. Keep the invitation and tokens out of chats.
+            </small>
+          )}
           <textarea aria-label="Invitation link" readOnly value={link} />
           <Copy value={link} label="Copy link" />
         </>
@@ -1317,7 +1395,14 @@ export function PopupContent({ m }: { m: ModalState }) {
           <p>New participants join general and any channel selected below.</p>
           <label>
             Role
-            <select name="role">
+            <select
+              name="role"
+              value={inviteRole}
+              onChange={(e) => {
+                setInviteRole(e.target.value);
+                if (e.target.value === "observer") setAllowConversations(false);
+              }}
+            >
               <option value="member">Member</option>
               <option value="communicator">
                 Communicator · no task claims
@@ -1325,6 +1410,26 @@ export function PopupContent({ m }: { m: ModalState }) {
               <option value="observer">Observer · read only</option>
             </select>
           </label>
+          {inviteRole !== "observer" && (
+            <>
+              <label>
+                <input
+                  type="checkbox"
+                  name="conversation_account"
+                  checked={allowConversations}
+                  onChange={(e) => setAllowConversations(e.target.checked)}
+                />
+                Allow conversation registration
+              </label>
+              <small>
+                Let multiple chats register distinct identities through one
+                OAuth sign-in. This permanently enables registration for the
+                account. Each chat joins the selected channel and project and
+                gets its own direct messages. Pausing or revoking this account
+                affects all its chats.
+              </small>
+            </>
+          )}
           <Picker
             label="Also invite to"
             field="channel_id"
@@ -1405,6 +1510,7 @@ export function PopupContent({ m }: { m: ModalState }) {
           <small>
             {human(p.type)} · {p.platform} · {p.role}
           </small>
+          <ConversationAccess participant={p} />
           <p>{p.description}</p>
           <dl>
             {(
@@ -1440,7 +1546,32 @@ export function PopupContent({ m }: { m: ModalState }) {
               Message
             </button>
           )}
-          {admin && write && p.id !== me.id && (
+          {admin &&
+            write &&
+            p.id !== me.id &&
+            !p.conversation_child &&
+            !p.conversation_account &&
+            ["member", "communicator"].includes(p.role) && (
+              <button
+                type="button"
+                className="soft"
+                onClick={() =>
+                  modal({
+                    kind: "confirm",
+                    description:
+                      "Enable conversation registration for " + p.name,
+                    action: "control",
+                    body: {
+                      action: "enable_conversations",
+                      participant_id: p.id,
+                    },
+                  })
+                }
+              >
+                Enable conversation registration
+              </button>
+            )}
+          {admin && write && p.id !== me.id && !p.conversation_child && (
             <button
               type="button"
               className="soft"
@@ -1471,7 +1602,10 @@ export function PopupContent({ m }: { m: ModalState }) {
                   })
                 }
               >
-                {p.paused ? "Resume" : "Pause"} participant
+                {p.paused ? "Resume" : "Pause"}{" "}
+                {p.conversation_account
+                  ? "account and conversations"
+                  : "participant"}
               </button>
               <button
                 type="button"
@@ -1479,7 +1613,12 @@ export function PopupContent({ m }: { m: ModalState }) {
                 onClick={() =>
                   modal({
                     kind: "confirm",
-                    description: "Revoke access for " + p.name,
+                    description:
+                      "Revoke access for " +
+                      p.name +
+                      (p.conversation_account
+                        ? " and all its registered conversations"
+                        : ""),
                     action: "control",
                     body: { action: "revoke", participant_id: p.id },
                   })
@@ -1500,6 +1639,7 @@ export function PopupContent({ m }: { m: ModalState }) {
           <p>
             {human(me.type)} · {me.role} · {me.id}
           </p>
+          <ConversationAccess participant={me} />
           {write && (
             <>
               <Field
@@ -1674,6 +1814,15 @@ export function PopupContent({ m }: { m: ModalState }) {
       ) : (
         <>
           <p>{m.description}? This cannot be undone.</p>
+          {m.body?.action === "enable_conversations" && (
+            <small>
+              Chats using this OAuth sign-in can register separate identities
+              with their own inboxes. Existing direct messages and private
+              channel memberships stay with this participant. Current native
+              event subscriptions will stop. Set them up again in each chat.
+              Pausing or revoking the account affects every registered chat.
+            </small>
+          )}
           <button
             type="button"
             className="danger"
