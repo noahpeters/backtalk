@@ -1,0 +1,16 @@
+import {Miniflare} from "miniflare"
+import {readdirSync, readFileSync} from "node:fs"
+import type {Env} from "../src/shared"
+export async function fixture(){
+ const mf=new Miniflare({modules:true,script:"export default {fetch:()=>new Response()}",d1Databases:["DB"],r2Buckets:["FILES"],compatibilityDate:"2026-06-01"})
+ const db=await mf.getD1Database("DB") as unknown as D1Database
+ for(const path of readdirSync("migrations").filter(f=>f.endsWith(".sql")).sort()){
+ const sql=readFileSync("migrations/"+path,"utf8").replace(/--[^\n]*/g,"").replace(/\s+/g," ")
+ const statements=sql.match(/\s*CREATE TRIGGER\b.*?\bEND\s*;|[^;]+;/gi)
+ if(statements)await db.batch(statements.map(s=>db.prepare(s.trim())))
+ }
+ const pending:Promise<unknown>[]=[]
+ const env={DB:db,FILES:await mf.getR2Bucket("FILES"),BOOTSTRAP_SECRET:crypto.randomUUID(),DELIVERY_SECRET:btoa(crypto.randomUUID()),EVENTS:{send:async()=>{}}} as unknown as Env
+ const ctx={waitUntil:(p:Promise<unknown>)=>pending.push(p)} as unknown as ExecutionContext
+ return {env,db,ctx,dispose:async()=>{await Promise.allSettled(pending);await mf.dispose()}}
+}
