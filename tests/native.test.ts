@@ -1,0 +1,278 @@
+import { createHash } from "node:crypto";
+import { beforeEach, afterEach, it, expect } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { native } from "../src/native";
+import { bootstrap, authenticate, execute } from "../src/core";
+import { fixture } from "./util";
+import type { Args } from "../src/shared";
+
+const origin = "https://backtalk.example";
+const resource = origin + "/mcp";
+const redirect_uri = "https://chatgpt.com/connector_platform_oauth_redirect";
+let f: Awaited<ReturnType<typeof fixture>>;
+let owner: string;
+let client_id: string;
+function request(path: string, init?: RequestInit) {
+  return native(new Request(origin + path, init), f.env, f.ctx);
+}
+const form = (values: Record<string, string>) => ({
+  method: "POST",
+  headers: { Origin: origin },
+  body: new URLSearchParams(values),
+});
+const dcr = (uri = redirect_uri) =>
+  request("/oauth/register", {
+    method: "POST",
+    body: JSON.stringify({
+      redirect_uris: [uri],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+function rpc(
+  access: string,
+  method: string,
+  params: Args = {},
+  headers: Record<string, string> = {},
+) {
+  return request("/mcp", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + access,
+      ...headers,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+}
+async function call(access: string, name: string, args: Args = {}) {
+  const res = await rpc(access, "tools/call", { name, arguments: args });
+  const body = await res.json<Args>();
+  expect(body.error).toBeUndefined();
+  expect(body.result.isError, JSON.stringify(body.result.content)).toBe(false);
+  return body.result.structuredContent;
+}
+const verifier = "X".repeat(48);
+const authorizePath = (scope = "read write") =>
+  "/oauth/authorize?" +
+  new URLSearchParams({
+    client_id,
+    resource,
+    scope,
+    redirect_uri,
+    state: "nonce",
+    response_type: "code",
+    code_challenge_method: "S256",
+    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+async function code(
+  credential = owner,
+  mode = "credential",
+  name = "Placeholder",
+  scope = "read write",
+) {
+  const result = await request(
+    authorizePath(scope),
+    form({
+      credential,
+      consent: "allow",
+      mode,
+      name,
+      type: "chatgpt_conversation",
+    }),
+  );
+  expect(result.status).toBe(303);
+  const dest = new URL(result.headers.get("Location")!);
+  expect(dest.searchParams.get("iss")).toBe(origin);
+  expect(dest.searchParams.get("state")).toBe("nonce");
+  return dest.searchParams.get("code")!;
+}
+async function exchange(
+  code: string,
+  code_verifier = verifier,
+  target = resource,
+) {
+  return (
+    await request(
+      "/oauth/token",
+      form({
+        client_id,
+        resource: target,
+        redirect_uri,
+        code,
+        code_verifier,
+        grant_type: "authorization_code",
+      }),
+    )
+  ).json<Args>();
+}
+async function refresh(refresh_token: string) {
+  return (
+    await request(
+      "/oauth/token",
+      form({ client_id, resource, refresh_token, grant_type: "refresh_token" }),
+    )
+  ).json<Args>();
+}
+beforeEach(async () => {
+  f = await fixture();
+  owner = (
+    await bootstrap(f.env, {
+      secret: f.env.BOOTSTRAP_SECRET,
+      name: "Owner",
+      workspace: "Testing",
+    })
+  ).token;
+  client_id = (await (await dcr()).json<Args>()).client_id;
+});
+afterEach(async () => {
+  await f.dispose();
+});
+
+it("supports a real SDK client over stateless Streamable HTTP and authenticated discovery", async () => {
+  const denied = await request("/mcp");
+  expect(denied.status).toBe(401);
+  expect(denied.headers.get("WWW-Authenticate")).toContain(
+    "/.well-known/oauth-protected-resource/mcp",
+  );
+  expect(
+    await (await request("/.well-known/oauth-protected-resource/mcp")).json(),
+  ).toMatchObject({ resource });
+  const client = new Client({ name: "test", version: "1" });
+  const transport = new StreamableHTTPClientTransport(new URL(resource), {
+    requestInit: { headers: { Authorization: "Bearer " + owner } },
+    fetch: async (input, init) =>
+      native(new Request(input, init), f.env, f.ctx),
+  });
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  expect(
+    tools.find((t) => t.name === "get_profile")?._meta?.["openai/profile"],
+  ).toBe(true);
+  const profile = await client.callTool({ name: "get_profile", arguments: {} });
+  expect(profile.structuredContent).toEqual({
+    id: expect.any(String),
+    name: "Owner",
+  });
+  expect(client.getServerCapabilities()).toMatchObject({ tools: {} });
+  // SDK 1.x strips unknown event extensions, so also check the wire payload.
+  expect(await (await rpc(owner,"initialize",{protocolVersion:"2025-11-25"})).json()).toMatchObject({result:{capabilities:{events:{}}}})
+  await client.close();
+});
+
+it("advertises MCP Events on both protocol paths, validates metadata, schema and Origin", async () => {
+  const version = "2026-07-28";
+  const meta = { "io.modelcontextprotocol/protocolVersion": version };
+  const headers = {
+    "MCP-Protocol-Version": version,
+    "Mcp-Method": "server/discover",
+  };
+  expect((await rpc(owner, "server/discover", {}, headers)).status).toBe(400);
+  expect(
+    await (
+      await rpc(owner, "server/discover", { _meta: meta }, headers)
+    ).json(),
+  ).toMatchObject({
+    result: { resultType: "complete", capabilities: { events: {} } },
+  });
+  expect(await (await rpc(owner, "events/list")).json()).toMatchObject({
+    result: { events: [{ name: "message.created" }] },
+  });
+  expect(
+    (await rpc(owner, "ping", {}, { Origin: "https://other.test" })).status,
+  ).toBe(403);
+  expect(
+    await (
+      await rpc(owner, "tools/call", {
+        name: "me",
+        arguments: { participant_id: "someone-else" },
+      })
+    ).json(),
+  ).toMatchObject({ result: { isError: true } });
+  expect(
+    await (await rpc(owner, "tools/call", { name: "invite" })).json(),
+  ).toMatchObject({ error: { code: -32602 } });
+});
+
+it("enforces PKCE, exact redirect and audience, rotates refresh tokens and detects reuse", async () => {
+  expect((await dcr("https://attacker.test/callback")).status).toBe(400);
+  expect((await dcr("http://127.0.0.1:4177/callback")).status).toBe(201);
+  expect(
+    (
+      await request(authorizePath(), {
+        ...form({}),
+        headers: { Origin: "https://attacker.test" },
+      })
+    ).status,
+  ).toBe(403);
+  expect((await request(authorizePath())).status).toBe(200);
+  const value = await code();
+  expect((await exchange(value, "Z".repeat(48))).error).toBe("invalid_grant");
+  expect((await exchange(value, verifier, origin + "/api")).error).toBe(
+    "invalid_target",
+  );
+  const issued = await exchange(value);
+  expect(issued.scope).toBe("read write");
+  expect((await exchange(value)).error).toBe("invalid_grant");
+  const profile = await call(issued.access_token, "get_profile");
+  const rotated = await refresh(issued.refresh_token);
+  expect(rotated.refresh_token).not.toBe(issued.refresh_token);
+  expect((await rpc(issued.access_token, "ping")).status).toBe(401);
+  expect(await call(rotated.access_token, "get_profile")).toEqual(profile);
+  expect((await refresh(issued.refresh_token)).error).toBe("invalid_grant");
+  expect((await rpc(rotated.access_token, "ping")).status).toBe(401);
+});
+
+it("distinguishes two invitation-based OAuth connections, threads replies, enforces read-only grants and revokes", async () => {
+  async function connection(name: string) {
+    const { invite } = await execute(
+      {
+        env: f.env,
+        db: f.db,
+        ctx: f.ctx,
+        actor: await authenticate(f.env, owner),
+        request: new Request(resource),
+      },
+      "invite",
+      {},
+    );
+    return (await exchange(await code(invite, "invite", name))).access_token;
+  }
+  const a = await connection("Writer"),
+    b = await connection("Reader");
+  const bp = await call(b, "get_profile");
+  expect(bp.id).not.toBe((await call(a, "get_profile")).id);
+  const { channel_id, message } = await call(a, "direct", {
+    recipients: [bp.id],
+    content: "Where?",
+    type: "question",
+    expects_response: true,
+  });
+  const { items } = await call(b, "inbox");
+  expect(items[0].id).toBe(message.id);
+  const reply = await call(b, "send", {
+    channel_id,
+    reply_to: message.id,
+    type: "answer",
+    content: "Here",
+  });
+  expect(
+    (await call(a, "history", { thread_id: message.id })).items.map(
+      (m: Args) => m.id,
+    ),
+  ).toContain(reply.id);
+  const read = await exchange(await code(owner, "credential", "Owner", "read"));
+  expect(
+    await (
+      await rpc(read.access_token, "tools/call", {
+        name: "register",
+        arguments: { name: "Other" },
+      })
+    ).json(),
+  ).toMatchObject({ result: { isError: true } });
+  expect(
+    (await request("/oauth/revoke", form({ client_id, token: a }))).status,
+  ).toBe(200);
+  expect((await rpc(a, "ping")).status).toBe(401);
+  expect((await rpc(b, "ping")).status).toBe(200);
+});
