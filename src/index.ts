@@ -52,7 +52,19 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
       env.DB,
       "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks')",
     );
-    return json({ ok: row?.n === 4, version: 1 }, row?.n === 4 ? 200 : 503);
+    return json(
+      {
+        ok: row?.n === 4,
+        version: 1,
+        bootstrap_enabled: !!env.BOOTSTRAP_SECRET,
+        callbacks_configured: !!(
+          env.DELIVERY_SECRET &&
+          env.DELIVERY_SECRET.length >= 32 &&
+          env.WEBHOOK_HOSTS?.trim()
+        ),
+      },
+      row?.n === 4 ? 200 : 503,
+    );
   }
   const integration =
     path === "/mcp" ||

@@ -54,12 +54,20 @@ it("isolates realtime rooms and stops sending hints to rotated credentials", asy
     ],
   });
   try {
-    const socket = (
-      await mf.dispatchFetch("http://test/a/ws", {
-        headers: { Upgrade: "websocket" },
-      })
-    ).webSocket!;
-    socket.accept();
+    const url = new URL("/a/ws", await mf.ready);
+    url.protocol = "ws:";
+    const socket = new WebSocket(url.href);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener("open", resolve);
+      socket.addEventListener("error", reject);
+    });
+    const pong = new Promise((resolve) =>
+      socket.addEventListener("message", (e) => resolve(e.data), {
+        once: true,
+      }),
+    );
+    socket.send("ping");
+    expect(await pong).toBe("pong");
     const messages: string[] = [];
     const closed = new Promise((resolve) =>
       socket.addEventListener("close", (e) => resolve(e.code)),
@@ -78,10 +86,10 @@ it("isolates realtime rooms and stops sending hints to rotated credentials", asy
     await wake("b", "old");
     await wake("a", "old");
     expect(await read()).toContain('data: {"type":"inbox"}');
+    await reader.cancel();
     await wake("a", "new");
     expect(await closed).toEqual(1008);
     expect(messages).toEqual(['{"type":"inbox"}']);
-    await reader.cancel();
   } finally {
     await mf.dispose();
   }

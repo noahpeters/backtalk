@@ -1,5 +1,5 @@
 import { actorByHash, authenticate, enroll } from "../access";
-import { ZodError } from "zod"
+import { ZodError } from "zod";
 import {
   check,
   Fault,
@@ -40,7 +40,7 @@ function isRegistered(value: string, uris: string[]) {
 }
 
 export function challenge(origin: string) {
-  const status=401;
+  const status = 401;
   return Response.json(
     { error: "invalid_token" },
     {
@@ -157,13 +157,35 @@ async function authorize(req: Request, env: Env, u: URL) {
       q.get("resource") === resource,
     "invalid_request",
   );
-  if(["https://chatgpt.com/oauth/client.json","https://chatgpt.com/oauth/codex/client.json"].includes(id)){
+  if (
+    [
+      "https://chatgpt.com/oauth/client.json",
+      "https://chatgpt.com/oauth/codex/client.json",
+    ].includes(id)
+  ) {
     // Fetch only these fixed HTTPS URLs. Never fetch arbitrary client IDs.
-    const response=await fetch(id,{redirect:"error",signal:AbortSignal.timeout(5000)})
-    check(response.ok,"invalid_client")
-    const doc=await response.json<{client_id:string,redirect_uris:string[],token_endpoint_auth_methods_supported:string[]}>()
-    check(doc.client_id===id&&doc.token_endpoint_auth_methods_supported.includes("none")&&doc.redirect_uris.every(validRedirect),"invalid_client")
-    await run(env.DB,"INSERT INTO oauth_clients(id,redirects) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET redirects=excluded.redirects",id,JSON.stringify(doc.redirect_uris))
+    const response = await fetch(id, {
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    check(response.ok, "invalid_client");
+    const doc = await response.json<{
+      client_id: string;
+      redirect_uris: string[];
+      token_endpoint_auth_methods_supported: string[];
+    }>();
+    check(
+      doc.client_id === id &&
+        doc.token_endpoint_auth_methods_supported.includes("none") &&
+        doc.redirect_uris.every(validRedirect),
+      "invalid_client",
+    );
+    await run(
+      env.DB,
+      "INSERT INTO oauth_clients(id,redirects) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET redirects=excluded.redirects",
+      id,
+      JSON.stringify(doc.redirect_uris),
+    );
   }
   const client = await one(
     env.DB,
@@ -371,7 +393,8 @@ export async function oauth(req: Request, env: Env) {
         grant_types_supported: grants,
         response_types_supported: ["code"],
         scopes_supported: scopes,
-        token_endpoint_auth_methods_supported: ["none"],client_id_metadata_document_supported:true,
+        token_endpoint_auth_methods_supported: ["none"],
+        client_id_metadata_document_supported: true,
         authorization_response_iss_parameter_supported: true,
         code_challenge_methods_supported: ["S256"],
       });
@@ -399,7 +422,8 @@ export async function oauth(req: Request, env: Env) {
   } catch (e) {
     if (e instanceof SyntaxError || e instanceof ZodError)
       return json({ error: "invalid_request" }, 400);
-    if (e instanceof Fault && e.status===403) return json({error:"access_denied"},403)
+    if (e instanceof Fault && e.status === 403)
+      return json({ error: "access_denied" }, 403);
     if (e instanceof Fault)
       return json(
         {

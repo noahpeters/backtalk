@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { beforeEach, afterEach, it, expect } from "vitest";
+import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { native } from "../src/native";
@@ -156,7 +156,11 @@ it("supports a real SDK client over stateless Streamable HTTP and authenticated 
   });
   expect(client.getServerCapabilities()).toMatchObject({ tools: {} });
   // SDK 1.x strips unknown event extensions, so also check the wire payload.
-  expect(await (await rpc(owner,"initialize",{protocolVersion:"2025-11-25"})).json()).toMatchObject({result:{capabilities:{events:{}}}})
+  expect(
+    await (
+      await rpc(owner, "initialize", { protocolVersion: "2025-11-25" })
+    ).json(),
+  ).toMatchObject({ result: { capabilities: { events: {} } } });
   await client.close();
 });
 
@@ -276,3 +280,69 @@ it("distinguishes two invitation-based OAuth connections, threads replies, enfor
   expect((await rpc(a, "ping")).status).toBe(401);
   expect((await rpc(b, "ping")).status).toBe(200);
 });
+it("accepts only pinned CIMD metadata and binds a native subscription and task claim to its grant", async () => {
+  client_id = "https://chatgpt.com/oauth/client.json";
+  f.env.WEBHOOK_HOSTS = "mock.example";
+  const url = "https://mock.example/receiver";
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input, init) => {
+      if (input === client_id)
+        return Response.json({
+          client_id,
+          redirect_uris: [redirect_uri],
+          token_endpoint_auth_methods_supported: ["none", "private_key_jwt"],
+        });
+      if (input === url) {
+        const body = JSON.parse(String(init?.body));
+        return Response.json({ challenge: body.challenge });
+      }
+      throw Error("Unexpected destination");
+    });
+  try {
+    const { access_token } = await exchange(
+      await code(owner, "credential", "Owner", "read write claim"),
+    );
+    const params = {
+      name: "message.created",
+      arguments: { direct: true },
+      delivery: {
+        mode: "webhook",
+        url,
+        secret: "whsec_" + btoa(crypto.randomUUID()),
+      },
+    };
+    const sub = await (
+      await rpc(access_token, "events/subscribe", params)
+    ).json<Args>();
+    expect(sub.result).toMatchObject({ id: expect.any(String), cursor: null });
+    expect((await call(access_token, "subscriptions")).items[0].mode).toBe(
+      "mcp_events",
+    );
+    const next = await call(access_token, "create_task", {
+      title: "Native",
+      status: "ready",
+    });
+    const limited = await exchange(await code());
+    expect(
+      await (
+        await rpc(limited.access_token, "tools/call", {
+          name: "claim_task",
+          arguments: { id: next.id },
+        })
+      ).json(),
+    ).toMatchObject({ result: { isError: true } });
+    const t = await call(access_token, "claim_task", { id: next.id });
+    const finished = await call(access_token, "execution", {
+      execution_id: t.execution_id,
+      action: "submit",
+      result: "Checked",
+    });
+    expect(finished.status).toBe("completed");
+    expect(
+      await (await rpc(access_token, "events/unsubscribe", params)).json(),
+    ).toMatchObject({ result: {} });
+  } finally {
+    mock.mockRestore();
+  }
+}, 30000);

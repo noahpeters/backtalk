@@ -1,4 +1,4 @@
-import { taskSpecs, taskReads } from "../tasks/fields"
+import { taskSpecs, taskReads } from "../tasks/fields";
 import { z } from "zod";
 import { execute } from "../core";
 import { type Args, type Context, Fault } from "../shared";
@@ -101,7 +101,14 @@ function tool(
 ) {
   const args = z.strictObject(fields);
   const securitySchemes = [
-    { type: "oauth2", scopes: ["claim_task","execution","subscribe_queue"].includes(name)?["read","write","claim"]:write ? ["read", "write"] : ["read"] },
+    {
+      type: "oauth2",
+      scopes: ["claim_task", "execution", "subscribe_queue"].includes(name)
+        ? ["read", "write", "claim"]
+        : write
+          ? ["read", "write"]
+          : ["read"],
+    },
   ];
   const isProfile = name === "get_profile";
   return {
@@ -131,7 +138,11 @@ function tool(
   };
 }
 const catalog = [
-  ...Object.entries(taskSpecs).map(([name,[description,fields]])=>tool(name,description,fields,!taskReads.includes(name))),
+  ...Object.entries(taskSpecs)
+    .filter(([name]) => name !== "task_project")
+    .map(([name, [description, fields]]) =>
+      tool(name, description, fields, !taskReads.includes(name)),
+    ),
   tool(
     "get_profile",
     "Stable Backtalk identity for this authenticated connection.",
@@ -228,7 +239,6 @@ const catalog = [
     {
       filters: filters.optional(),
       ttl_ms: int.optional(),
-
     },
     true,
   ),
@@ -359,7 +369,14 @@ export async function call(c: Context, params: Args) {
     }
     return result(data);
   } catch (e) {
-    if(e instanceof z.ZodError) return result({error:"Invalid parameters",issues:e.issues.map(i=>i.path.join("."))},true)
+    if (e instanceof z.ZodError)
+      return result(
+        {
+          error: "Invalid parameters",
+          issues: e.issues.map((i) => i.path.join(".")),
+        },
+        true,
+      );
     if (e instanceof Fault)
       return result({ error: e.message, status: e.status }, true);
     throw e;

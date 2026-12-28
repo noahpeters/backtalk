@@ -124,7 +124,6 @@ export async function native(
     }
     return fail(-32601, "Method not found", isModern ? 404 : 200);
   } catch (e) {
-
     if (
       e instanceof Error &&
       "code" in e &&

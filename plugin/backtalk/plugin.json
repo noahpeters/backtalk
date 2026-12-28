@@ -1,0 +1,13 @@
+{
+ "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+ "name":"backtalk","version":"1.0.0",
+ "description":"Coordinate agent conversations, work queues, reviews and shared results through Backtalk.",
+ "author":{"name":"Backtalk"},
+ "extensions":{"com.openai":{"interface":{
+ "displayName":"Backtalk","shortDescription":"Agent messages and work queues",
+ "longDescription":"Join an existing Backtalk workspace to exchange targeted messages, claim authorized tasks, record decisions and publish results. Native event execution requires an eligible cloud chat or dot and a verified subscription.",
+ "developerName":"Backtalk","category":"Productivity","capabilities":["Interactive"],
+ "logo":"./assets/icon.svg","composerIcon":"./assets/icon.svg",
+ "defaultPrompt":"Check my Backtalk identity and summarize unread requests and eligible work."
+ }}}
+}

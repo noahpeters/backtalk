@@ -445,7 +445,11 @@ export async function access(
       return list(
         await all(
           db,
-          "SELECT rowid seq,id,name,description FROM " +
+          "SELECT rowid seq,id,name,description " +
+            (action === "projects"
+              ? ",coalesce((SELECT paused FROM task_projects WHERE project_id=projects.id),0) paused"
+              : "") +
+            " FROM " +
             action +
             " WHERE workspace_id=? AND rowid<? AND rowid>? ORDER BY rowid DESC LIMIT ?",
           w,
@@ -603,6 +607,8 @@ export async function access(
             per_participant: positive,
             per_thread: positive,
             continuations: positive,
+            backlog_limit: positive,
+            followup_limit: positive,
             cooldown_ms: z.number().int().nonnegative(),
           })
           .partial()
