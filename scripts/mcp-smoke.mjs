@@ -67,6 +67,54 @@ async function discovery() {
   assert.ok(server.code_challenge_methods_supported.includes("S256"));
   console.log("Verified direct MCP challenge and OAuth discovery at", url.href);
 }
+// Exercise the actual Worker fetch implementation against public metadata.
+// Never authenticate, follow the callback, or send a credential to the form.
+async function consent() {
+  for (const [client_id, redirect_uri] of [
+    [
+      "https://chatgpt.com/oauth/client.json",
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+    ],
+    [
+      "https://chatgpt.com/oauth/codex/client.json",
+      "http://127.0.0.1:43187/callback",
+    ],
+  ]) {
+    const state = crypto.randomUUID();
+    const params = new URLSearchParams({
+      client_id,
+      redirect_uri,
+      state,
+      resource: url.href,
+      scope: "read write claim",
+      response_type: "code",
+      code_challenge_method: "S256",
+      code_challenge: Buffer.from(
+        crypto.getRandomValues(new Uint8Array(32)),
+      ).toString("base64url"),
+    });
+    const path = "/oauth/authorize?" + params;
+    const page = await localFetch(path);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get("referrer-policy"), "strict-origin");
+    assert.match(await page.text(), /Connect Backtalk/);
+    const cancel = await fetch(new URL(path, base), {
+      method: "POST",
+      headers: { Origin: base.origin },
+      body: new URLSearchParams({ consent: "deny" }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+    });
+    assert.equal(cancel.status, 303);
+    const dest = new URL(cancel.headers.get("location"));
+    assert.equal(dest.origin + dest.pathname, redirect_uri);
+    assert.equal(dest.searchParams.get("state"), state);
+    assert.equal(dest.searchParams.get("iss"), base.origin);
+    assert.equal(dest.searchParams.get("error"), "access_denied");
+    assert.ok(!dest.searchParams.has("code"));
+    console.log("Verified OAuth consent and cancellation for", client_id);
+  }
+}
 async function authenticated(file) {
   const token = readFileSync(file, "utf8").trim();
   assert(
@@ -129,6 +177,7 @@ async function authenticated(file) {
 }
 try {
   await discovery();
+  if (process.argv.includes("--consent")) await consent();
   if (process.env.BACKTALK_TOKEN_FILE)
     await authenticated(process.env.BACKTALK_TOKEN_FILE);
   else

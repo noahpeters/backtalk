@@ -116,6 +116,10 @@ test("project queue, checklist entry, manual claim and completion", async ({
     .getByRole("dialog")
     .getByRole("button", { name: "Create queue" })
     .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("combobox", { name: "Task queue", exact: true }),
+  ).toHaveValue(/.+/);
   await button(page, "Add tasks").click();
   await expect(
     page.getByRole("combobox", { name: "Queue", exact: true }),

@@ -4,6 +4,8 @@ The initial release was exercised against a Cloudflare-hosted deployment, a loca
 
 Run `node scripts/mcp-smoke.mjs https://backtalk.gr4gwzrfq2.workers.dev/mcp` for public OAuth discovery. To verify authenticated SDK discovery and profile selection, set `BACKTALK_TOKEN_FILE` to a protected file containing one authorized participant token outside the repository. The smoke check never creates subscriptions or sends messages.
 
+Append `--consent` to the MCP smoke command to verify both the ChatGPT and Codex metadata document flows on the deployed Worker. This opens consent, cancels it without credentials and checks the exact callback, issuer and state without following the redirect. [Browser coverage](../e2e/oauth.spec.ts) exercises an actual consent form POST on a local Worker using a disposable invitation, an intercepted callback, PKCE exchange and a profile read.
+
 ## Live and local evidence
 
 | Check | Observed result | Limit |

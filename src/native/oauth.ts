@@ -1,5 +1,5 @@
 import { actorByHash, authenticate, enroll } from "../access";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import {
   check,
   Fault,
@@ -145,12 +145,48 @@ function form(callback: string, scope: string) {
     {
       headers: {
         ...noStore,
+        // no-referrer sends Origin: null on browser form POSTs. Keep the
+        // origin for CSRF validation without exposing the OAuth query string.
+        "Referrer-Policy": "strict-origin",
         "Content-Type": "text/html;charset=utf-8",
         "Content-Security-Policy":
           "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
       },
     },
   );
+}
+
+async function clientMetadata(id: string, env: Env) {
+  try {
+    // Workers rejects redirect: "error" at our compatibility date. Manual
+    // mode exposes the 3xx so we can reject it without following Location.
+    const response = await fetch(id, {
+      redirect: "manual",
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (response.status >= 500 || response.status === 429)
+      throw new Fault(503, "temporarily_unavailable");
+    check(response.status === 200, "invalid_client");
+    const result = z
+      .object({
+        client_id: z.literal(id),
+        redirect_uris: z.array(z.string()).min(1),
+        token_endpoint_auth_methods_supported: z.array(z.string()),
+      })
+      .safeParse(await response.json());
+    check(
+      result.success &&
+        result.data.token_endpoint_auth_methods_supported.includes("none") &&
+        result.data.redirect_uris.every((uri) => validRedirect(uri, env)),
+      "invalid_client",
+    );
+    return result.data;
+  } catch (err) {
+    if (err instanceof Fault) throw err;
+    if (err instanceof SyntaxError) throw new Fault(400, "invalid_client");
+    throw new Fault(503, "temporarily_unavailable");
+  }
 }
 
 async function authorize(req: Request, env: Env, u: URL) {
@@ -174,22 +210,7 @@ async function authorize(req: Request, env: Env, u: URL) {
     ].includes(id)
   ) {
     // Fetch only these fixed HTTPS URLs. Never fetch arbitrary client IDs.
-    const response = await fetch(id, {
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-    });
-    check(response.ok, "invalid_client");
-    const doc = await response.json<{
-      client_id: string;
-      redirect_uris: string[];
-      token_endpoint_auth_methods_supported: string[];
-    }>();
-    check(
-      doc.client_id === id &&
-        doc.token_endpoint_auth_methods_supported.includes("none") &&
-        doc.redirect_uris.every((uri) => validRedirect(uri, env)),
-      "invalid_client",
-    );
+    const doc = await clientMetadata(id, env);
     await run(
       env.DB,
       "INSERT INTO oauth_clients(id,redirects) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET redirects=excluded.redirects",
@@ -432,6 +453,8 @@ export async function oauth(req: Request, env: Env) {
   } catch (e) {
     if (e instanceof SyntaxError || e instanceof ZodError)
       return json({ error: "invalid_request" }, 400);
+    if (e instanceof Fault && e.status === 503)
+      return json({ error: "temporarily_unavailable" }, 503);
     if (e instanceof Fault && e.status === 403)
       return json({ error: "access_denied" }, 403);
     if (e instanceof Fault)

@@ -358,3 +358,36 @@ it("accepts only pinned CIMD metadata and binds a native subscription and task c
     mock.mockRestore();
   }
 }, 30000);
+
+it("rejects metadata redirects and malformed documents and handles provider outages without a 500", async () => {
+  client_id = "https://chatgpt.com/oauth/client.json";
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { Location: "https://untrusted.example/metadata" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ client_id, redirect_uris: [redirect_uri] }),
+    )
+    .mockRejectedValueOnce(new TypeError("network unavailable"))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }));
+  try {
+    for (const status of [400, 400, 503, 503]) {
+      const response = await request(authorizePath());
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({
+        error: status === 400 ? "invalid_client" : "temporarily_unavailable",
+      });
+    }
+    expect(mock).toHaveBeenCalledTimes(4);
+    for (const [url, init] of mock.mock.calls) {
+      expect(url).toBe(client_id);
+      expect(init?.redirect).toBe("manual");
+    }
+  } finally {
+    mock.mockRestore();
+  }
+});
