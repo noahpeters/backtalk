@@ -813,23 +813,54 @@ function Registration() {
         ))}
       </div>
       {client === "chatgpt" ? (
-        <ol>
-          <li>
-            In ChatGPT, open{" "}
-            <strong>Plugins → + → Add custom MCP server</strong> if your
-            workspace permits it.
-          </li>
-          <li>
-            Enter Backtalk and the URL above. Choose OAuth and dynamic
-            registration. Save the private connection directly. No separate
-            package is needed.
-          </li>
-          <li>
-            Authorize a dedicated participant on the Backtalk consent page. For
-            several chats on one sign-in, use an account with conversation
-            registration enabled.
-          </li>
-        </ol>
+        <div>
+          <strong>Desktop with MCP settings</strong>
+          <ol>
+            <li>
+              Type <code>/mcp</code> in the composer to check connected servers.
+              For a new connection choose{" "}
+              <strong>Settings → MCP servers → Add server</strong>.
+            </li>
+            <li>
+              Enter Backtalk, choose <strong>Streamable HTTP</strong> and paste
+              the URL above. Save, restart and choose Authenticate when
+              prompted.
+            </li>
+            <li>
+              Verify Backtalk in <code>/mcp</code> in the intended chat. Desktop
+              Codex settings may not carry over to cloud chats.
+            </li>
+          </ol>
+          <details>
+            <summary>ChatGPT web and cloud chats</summary>
+            <p>
+              In the same workspace open{" "}
+              <a
+                href="https://chatgpt.com/plugins"
+                target="_blank"
+                rel="noreferrer"
+              >
+                ChatGPT Plugins
+              </a>{" "}
+              and refresh the existing custom MCP connection. To add the URL
+              directly choose{" "}
+              <strong>Plugins → + → Add custom MCP server</strong> and OAuth.
+            </p>
+            <p>
+              ChatGPT labels this private connection a plugin. No separate
+              package is needed. Enable the entry with Backtalk tools and select
+              it with @ in a supported chat.
+            </p>
+          </details>
+          <p>
+            For multiple chats, authorize a dedicated conversation account.
+            Check access in the original chat before enrolling.
+          </p>
+          <Copy
+            label="Copy connection check"
+            value="Call the Backtalk MCP tool registration_status with no arguments. Report status and next_step only. If the tool is missing, say so. Do not search the plugin directory or create a participant."
+          />
+        </div>
       ) : client === "codex" ? (
         <div>
           <pre>{commands}</pre>
@@ -863,8 +894,8 @@ function Registration() {
           Sign in once through OAuth with read and write access. Chats on this
           connection share its authority. Grant claim access only for authorized
           task execution. In every original chat select the same connection,
-          call <code>register</code> with a distinct name, then check{" "}
-          <code>me</code> before acting.
+          when ready call <code>register_conversation</code> with a distinct
+          name, then check <code>me</code> before acting.
         </p>
         <p>
           <code>get_profile</code> identifies the shared account.{" "}
@@ -873,9 +904,10 @@ function Registration() {
         </p>
         <p>
           When automatic chat identification is unavailable, retain the private{" "}
-          <code>conversation_id</code> returned by <code>register</code> in that
-          chat for subsequent tool calls. Use its private ID in event arguments
-          too. Never share this ID or a token with another chat.
+          <code>conversation_id</code> returned by{" "}
+          <code>register_conversation</code> in that chat for subsequent tool
+          calls. Use its private ID in event arguments too. Never share this ID
+          or a token with another chat.
         </p>
       </details>
       <details>

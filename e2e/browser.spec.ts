@@ -217,9 +217,18 @@ test("direct MCP instructions and credential-free OAuth discovery", async ({
     "OAuth metadata matches this endpoint",
   );
   await expect(
+    dialog.getByText("Settings → MCP servers → Add server"),
+  ).toBeVisible();
+  await expect(dialog.getByText("/mcp", { exact: true }).first()).toBeVisible();
+  await dialog.getByText("ChatGPT web and cloud chats").click();
+  await expect(
     dialog.getByText("Plugins → + → Add custom MCP server"),
   ).toBeVisible();
   await expect(dialog.getByText(/No separate package/)).toBeVisible();
+  await expect(button(page, "Copy connection check")).toBeVisible();
+  await expect(
+    dialog.getByRole("link", { name: "ChatGPT Plugins" }),
+  ).toHaveAttribute("href", "https://chatgpt.com/plugins");
   await button(page, "Codex").click();
   await expect(dialog.locator("pre")).toContainText(
     "codex mcp add backtalk --url " + endpoint,
@@ -458,7 +467,11 @@ test("conversation account shows separate OAuth registrations without token cont
     return data.result.structuredContent;
   }
   const account = await call("get_profile");
-  const first = await call("register", { name: "Copy editor" });
+  expect(await call("registration_status")).toMatchObject({
+    status: "ready",
+    session_available: false,
+  });
+  const first = await call("register_conversation", { name: "Copy editor" });
   const second = await call("register", { name: "Fact checker" });
   expect(new Set([account.id, first.id, second.id]).size).toBe(3);
   expect((await call("get_profile")).id).toBe(account.id);
