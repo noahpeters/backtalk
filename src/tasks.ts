@@ -1,0 +1,90 @@
+import {z} from 'zod'
+import {all,one,run,check,uid,Fault,type Args,type Context,type Env} from './shared'
+import {taskSpecs} from './tasks/fields'
+import {details,search,create,save,guard,task} from './tasks/storage'
+import {claim,edit,execution,review,order} from './tasks/execution'
+import {manage} from './tasks/queue'
+export {taskActions,taskReads} from './tasks/fields'
+
+// Never send background messages as the human who added a task. The service
+// has no credentials. It can only post inside the associated task discussion.
+async function service(env:Env,ctx:ExecutionContext,w:string,h:string):Promise<Context>{
+ const db=env.DB
+ let service=await one(db,'SELECT participant_id FROM task_services WHERE workspace_id=?',w)
+ if(!service){
+ const key=uid()
+ await db.batch([
+ db.prepare("INSERT INTO participants(id,workspace_id,name,type,platform,role) SELECT ?,?,'Backtalk queue','service','Backtalk','member' WHERE NOT EXISTS(SELECT 1 FROM task_services WHERE workspace_id=?)").bind(key,w,w),
+ db.prepare("INSERT OR IGNORE INTO task_services SELECT workspace_id,id FROM participants WHERE id=?").bind(key)])
+ service=await one(db,'SELECT participant_id FROM task_services WHERE workspace_id=?',w)
+ }
+ const id=service!.participant_id
+ await run(db,'INSERT OR IGNORE INTO channel_members VALUES(?,?)',h,id)
+ return {db,env,ctx,actor:{id,workspace_id:w,role:'member',scopes:['write']},request:new Request('https://queue.invalid/')}
+}
+
+async function dispatch(env:Env,ctx:ExecutionContext,workspace?:string){
+ // Do not notify every queue member. Offer work to a single qualified,
+ // opted-in candidate. Their actual execution still requires an atomic claim.
+ const candidate=await one(env.DB,`SELECT e.*,t.revision,q.lease_ms FROM eligible_tasks e JOIN tasks t ON t.id=e.task_id LEFT JOIN task_queues q ON q.id=e.queue_id
+ WHERE (? IS NULL OR e.workspace_id=?) AND (e.subscribed OR t.assignee_id=e.participant_id) AND t.notified_at IS NULL
+ ORDER BY ${order},e.participant_id IS t.offered_to ASC,e.auto_assign DESC,e.last_active DESC LIMIT 1`,workspace??null,workspace??null)
+ if(!candidate)return
+ const c=await service(env,ctx,candidate.workspace_id,candidate.channel_id)
+ const t=await task(c,candidate.task_id)
+ if(t.revision!==candidate.revision)return
+ t.notified_at=Date.now()
+ if(!t.assignee_id){
+ t.offered_to=candidate.participant_id
+ t.offer_until=Date.now()+(candidate.lease_ms??900000)
+ if(candidate.auto_assign)t.assignee_id=candidate.participant_id
+ }
+ await save(c,t,{action:t.assignee_id?'assigned':'available',type:'request',recipients:[candidate.participant_id],
+ checks:[guard(c,'SELECT 1 FROM eligible_tasks WHERE task_id=? AND participant_id=? AND (subscribed OR participant_id=?)',t.id,candidate.participant_id,t.assignee_id)]})
+}
+async function background(work:()=>Promise<unknown>){
+ try{await work()}catch(e){
+ if(!(e instanceof Fault&&e.status===409))console.warn({event:'task_recovery_deferred',type:e instanceof Error?e.name:'unknown'})
+ }
+}
+export async function recoverTasks(env:Env,ctx:ExecutionContext){
+ const unclaimed=await all(env.DB,"SELECT * FROM tasks WHERE status='ready' AND offer_until<=? ORDER BY offer_until LIMIT 1",Date.now())
+ for(const row of unclaimed)await background(async()=>{
+ const c=await service(env,ctx,row.workspace_id,row.channel_id)
+ const t=await task(c,row.id)
+ if(t.revision!==row.revision)return
+ const q=await one(env.DB,"SELECT retries FROM task_queues WHERE id=?",t.queue_id)
+ t.attempts++
+ t.assignee_id=null;t.notified_at=null;t.offer_until=null
+ if(t.attempts>(q?.retries??2))t.status='blocked'
+ const blocked=t.status==='blocked'
+ await save(c,t,{action:'offer expired',silent:!blocked,type:'request',detail:blocked?'Unanswered offers require owner intervention.':'',recipients:blocked?[t.creator_id]:[]})
+ })
+ const stale=await all(env.DB,"SELECT workspace_id,channel_id,execution_id FROM tasks WHERE status='in_progress' AND lease_until<=? ORDER BY lease_until LIMIT 2",Date.now())
+ for(const row of stale)await background(async()=>{
+ const c=await service(env,ctx,row.workspace_id,row.channel_id)
+ await execution(c,{execution_id:row.execution_id,detail:'Execution lease expired'},true)
+ })
+ await background(()=>dispatch(env,ctx))
+}
+export async function taskAction(c:Context,action:string,input:Args):Promise<Args>{
+ check(Object.hasOwn(taskSpecs,action),'Unknown task action',404)
+ const spec=taskSpecs[action as keyof typeof taskSpecs]
+ const args:Args=z.strictObject(spec[1]).parse(action==='tasks'&&typeof input.available==='string'?{...input,available:z.stringbool().parse(input.available)}:input)
+ let result:Args
+ switch(action){
+ case 'tasks':return search(c,args)
+ case 'task':return details(c,args.id)
+ case 'create_task':result=await create(c,args);break
+ case 'update_task':result=await edit(c,args);break
+ case 'claim_task':return claim(c,args)
+ case 'execution':result=await execution(c,args);break
+ case 'review_task':result=await review(c,args);break
+ default:result=await manage(c,action,args)
+ }
+ if(!['queues','create_queue'].includes(action)&&!['heartbeat','progress'].includes(args.action)){
+ await background(()=>dispatch(c.env,c.ctx,c.actor.workspace_id))
+ if(result?.thread_id)return task(c,result.id)
+ }
+ return result
+}
