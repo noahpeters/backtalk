@@ -413,6 +413,71 @@ it("traces OAuth stages only during the window without recording private input",
   }
 });
 
+it("reports only a public rejected Muse callback and still requires an exact configured match", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const host = "https://" + "muse.ai";
+  const uri = host + "/oauth/callback";
+  const register = (redirect_uris: string[], agent = "Muse/1.0") =>
+    request("/oauth/register", {
+      method: "POST",
+      headers: { "User-Agent": agent, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        redirect_uris,
+        scope: "read write claim",
+        token_endpoint_auth_method: "none",
+      }),
+    });
+  try {
+    await register([uri]);
+    expect(log).not.toHaveBeenCalled();
+    f.env.MCP_OAUTH_LOG_UNTIL_MS = String(Date.now() + 60_000);
+    const rejected = await register([uri]);
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual({ error: "invalid_redirect_uri" });
+    expect(log).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stage: "register",
+        error: "invalid_redirect_uri",
+        redirect_uri: uri,
+        client_auth: "none",
+        scope: "read write claim",
+        redirect_count: 1,
+        all_https: true,
+      }),
+    );
+    log.mockClear();
+    await register([uri], "Other");
+    await register([uri, uri]);
+    for (const unsafe of [
+      uri + "?private",
+      uri + "#private",
+      uri + "/private",
+      host + "/private/callback",
+      host + "/api/../oauth/callback",
+      host + ".example/oauth/callback",
+      host + ":443/oauth/callback",
+      uri.replace("//", "//private@"),
+      uri.replace("https:", "http:"),
+    ])
+      expect((await register([unsafe])).status).toBe(400);
+
+    f.env.MCP_REDIRECT_URIS = [redirect_uri, uri].join(", ");
+    expect((await register([uri])).status).toBe(201);
+    expect((await register([uri + "?private"])).status).toBe(400);
+    expect(log.mock.calls.every(([event]) => !("redirect_uri" in event))).toBe(
+      true,
+    );
+    expect(JSON.stringify(log.mock.calls).includes("private")).toBe(false);
+    expect((await register([uri + "/"])).status).toBe(400);
+    f.env.MCP_OAUTH_LOG_UNTIL_MS = String(Date.now() - 1);
+    log.mockClear();
+    await register([uri + "/"]);
+    expect(log).not.toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
+});
+
 it("keeps the pinned Codex client and its registered loopback path bound to S256 and the MCP resource", async () => {
   client_id = "https://chatgpt.com/oauth/codex/client.json";
   const loopback = "http://127.0.0.1/callback";

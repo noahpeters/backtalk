@@ -20,9 +20,11 @@ After review and deployment, compare the Workers Builds version ID for the merge
 Filter live Worker **console events** for `mcp_oauth`. Check the window with a public discovery GET, note the UTC time, then have the client try once. Inspect only the structured event fields. Do not export invocation logs, request URLs or bodies. The window covers all clients without identifying them. Timing alone may be ambiguous.
 
 - Expect an initial `mcp` challenge (401), then `resource` or `resource_root` and `issuer` (200). Discovery may be cached.
-- For dynamic registration, expect `register` POST (201). A 400 with `invalid_redirect_uri` means the redirect list failed validation. Check the count and scheme before investigating the allowlist. Obtain the exact callback separately from the client and verify ownership through the provider before appending it to `MCP_REDIRECT_URIS`. A 400 with `invalid_client_metadata` indicates unsupported client authentication. An OPTIONS failure matters only if the client requires preflight.
+- For dynamic registration, expect `register` POST (201). A 400 with `invalid_redirect_uri` means the redirect list failed validation. Check the count and scheme before investigating the allowlist. Verify the exact callback and its ownership through the provider before appending it to `MCP_REDIRECT_URIS`. Preserve any existing entries. A 400 with `invalid_client_metadata` indicates unsupported client authentication. An OPTIONS failure matters only if the client requires preflight.
 - Expect `authorize` GET (200), a consent POST (303, check for `access_denied`), then `token` POST (200). Inspect scope, resource match, PKCE and client authentication categories. Unknown values are grouped as `other`. Verify the dedicated participant with `get_profile` from the connecting client.
 - Missing events do not prove a client-side failure. Check timing, caching, log coverage, upstream rejections, rate limits and browser handoff. The trace covers known discovery and grant routes and rejected MCP authentication, excluding revocation and failures before routing.
+
+During this window a rejected Muse registration can also include `redirect_uri`. This requires a single canonical HTTPS callback on a recognized public host with only known route words. The field is omitted for other hosts, private path components, userinfo, ports, queries and fragments. The client name is self-reported. A logged URI is diagnostic evidence only and never authorizes a redirect.
 
 ## Trace MCP discovery temporarily
 

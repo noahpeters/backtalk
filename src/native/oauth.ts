@@ -1,4 +1,9 @@
-import { category, oauthTrace, type Trace } from "./oauth-trace";
+import {
+  category,
+  oauthTrace,
+  publicMuseCallback,
+  type Trace,
+} from "./oauth-trace";
 import { actorByHash, authenticate, enroll } from "../access";
 import { z, ZodError } from "zod";
 import {
@@ -128,8 +133,13 @@ async function register(req: Request, env: Env, trace: Trace) {
     !uris.length ||
     uris.length > 10 ||
     !uris.every((uri) => validRedirect(uri, env))
-  )
+  ) {
+    if (trace) {
+      const uri = publicMuseCallback(req, uris);
+      if (uri) trace.fields.redirect_uri = uri;
+    }
     return failure(trace, "invalid_redirect_uri");
+  }
   if (
     data.token_endpoint_auth_method &&
     data.token_endpoint_auth_method !== "none"
