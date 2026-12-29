@@ -1,3 +1,4 @@
+import { artifactBytes, artifactMiB } from "../src/artifact-limits";
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
@@ -1173,13 +1174,17 @@ const actions = {
   work: "request_work",
 };
 async function fileData(file: File) {
-  if (file.size > 4 * 1024 * 1024)
-    throw new Error("Choose a file up to 4 MiB.");
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let content = "";
-  for (let i = 0; i < bytes.length; i += 16384)
-    content += String.fromCharCode(...bytes.subarray(i, i + 16384));
-  return btoa(content);
+  if (file.size > artifactBytes)
+    throw new Error(`Choose a file up to ${artifactMiB} MiB.`);
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result);
+      resolve(result.slice(result.indexOf(",") + 1));
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
 
 export function PopupContent({ m }: { m: ModalState }) {
@@ -1231,10 +1236,10 @@ export function PopupContent({ m }: { m: ModalState }) {
           "artifact",
           body,
         );
-        const blob = new Blob(
-          [Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0))],
-          { type: "application/octet-stream" },
-        );
+        const raw = atob(file.data),
+          bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        const blob = new Blob([bytes], { type: "application/octet-stream" });
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
         a.download = file.name.replace(/[^\w. -]/g, "_");
@@ -1787,7 +1792,11 @@ export function PopupContent({ m }: { m: ModalState }) {
             <>
               <Field label="Name" name="name" required value={m.item?.name} />
               <p>Choose a file, enter text or add a URL.</p>
-              <Field label="File (up to 4 MiB)" name="file" type="file" />
+              <Field
+                label={`File (up to ${artifactMiB} MiB)`}
+                name="file"
+                type="file"
+              />
               <Field label="Text or Markdown" name="text" type="textarea" />
               <Field label="External URL" name="url" type="url" />
             </>

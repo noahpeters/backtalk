@@ -232,3 +232,81 @@ it("escalates explicit repeated stalls, requires intervention and consumes invit
     (await api(a, "audit")).items.some((i: Args) => i.action === "escalate"),
   ).toBe(true);
 });
+
+it("round trips stored bytes through the old and new inclusive limits", async () => {
+  for (const size of [4 * 1024 ** 2, 4 * 1024 ** 2 + 1, 20 * 1024 ** 2]) {
+    const bytes = Buffer.alloc(size, "abc123!");
+    const file = await api(b, "publish", {
+      channel_id: h,
+      name: "bytes.bin",
+      data: bytes.toString("base64"),
+    });
+    expect(file.size).toBe(size);
+    const download = await api(a, "artifact", { id: file.id });
+    expect(Buffer.from(download.data, "base64").equals(bytes)).toBe(true);
+    await api(await owner(), "artifact", { id: file.id }, 404);
+  }
+}, 30000);
+
+it("counts UTF-8 and padded bytes and leaves no artifacts on rejected uploads", async () => {
+  const input = { channel_id: h, name: "sample" };
+  const limit = 20 * 1024 ** 2;
+  for (const bad of [
+    { text: "" },
+    { data: "" },
+    { data: "AAA-" },
+    { data: "A=A=" },
+    { data: "AAAA\n" },
+    { data: Buffer.alloc(limit + 1).toString("base64") },
+    { text: "é".repeat(limit / 2) + "a" },
+    { text: "bad", mime: "image/png" },
+    { data: "/w==", mime: "text/plain" },
+    { text: "{", mime: "application/json" },
+    { text: "ok", reply_to: crypto.randomUUID() },
+  ]) {
+    await api(
+      a,
+      "publish",
+      { ...input, ...bad },
+      "reply_to" in bad ? 404 : 400,
+    );
+  }
+  expect((await api(a, "artifacts")).items).toHaveLength(0);
+  expect((await f.env.FILES.list()).objects).toHaveLength(0);
+  expect(
+    (await api(a, "publish", { ...input, text: "é".repeat(limit / 2) })).size,
+  ).toBe(limit);
+}, 30000);
+
+it("bounds declared and streamed requests and unrelated MCP actions", async () => {
+  for (const path of ["/api/publish", "/mcp", "/api/send"]) {
+    const size = (path === "/api/send" ? 7 : 28) * 1024 ** 2;
+    for (const declared of [true, false]) {
+      const request = new Request("https://test.local" + path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + a.token,
+          ...(declared ? { "content-length": String(size) } : {}),
+        },
+        body: declared ? "{}" : " ".repeat(size),
+      });
+      expect((await worker.fetch(request, f.env, f.ctx)).status).toBe(413);
+    }
+  }
+  const req = new Request("https://test.local/mcp", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + a.token,
+    },
+    body: JSON.stringify({
+      method: "tools/call",
+      params: {
+        name: "send",
+        arguments: { content: "a".repeat(6 * 1024 ** 2) },
+      },
+    }),
+  });
+  expect((await worker.fetch(req, f.env, f.ctx)).status).toBe(413);
+});

@@ -850,3 +850,36 @@ it("limits explicit enrollment by account, permissions and budget without granti
   }
   expect((await call(b, "register", { name: "One" })).id).not.toBe(chat.id);
 }, 60000);
+
+it("publishes 20 MiB over authenticated MCP and reads aligned and unaligned pages", async () => {
+  const { access_token } = await exchange(await code());
+  const channel_id = (await call(access_token, "channels")).items[0].id;
+  const data = Buffer.alloc(20 * 1024 ** 2, "test123").toString("base64");
+  const { id, size } = await call(access_token, "publish", {
+    channel_id,
+    name: "large.bin",
+    data,
+  });
+  expect(size).toBe(20 * 1024 ** 2);
+  for (const offset of [0, 16384, 16385, data.length - 51, data.length]) {
+    const page = await call(access_token, "artifact", { id, offset });
+    expect(page.data).toBe(data.slice(offset, offset + 16384));
+    expect(page.next).toBe(
+      offset + 16384 < data.length ? offset + 16384 : null,
+    );
+  }
+  const small = data.slice(0, 48000);
+  const file = await call(access_token, "publish", {
+    channel_id,
+    name: "pages.bin",
+    data: small,
+  });
+  let offset: number | null = 0,
+    full = "";
+  do {
+    const page = await call(access_token, "artifact", { id: file.id, offset });
+    full += page.data;
+    offset = page.next;
+  } while (offset !== null);
+  expect(full === small).toBe(true);
+}, 30000);

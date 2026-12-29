@@ -1,3 +1,4 @@
+import { readJson } from "./request";
 import { mcpEvent } from "./delivery";
 import { conversation } from "./native/conversations";
 import { call, tools, conversationTools } from "./native/tools";
@@ -54,7 +55,7 @@ export async function native(
       .startsWith("application/json")
   )
     return new Response(null, { status: 415 });
-  const body = await request.json<Args>().catch(() => null);
+  const body = await readJson(request, "mcp");
   const id = body?.id ?? null;
   const version = request.headers.get("MCP-Protocol-Version");
   function logDiscovery(status: number, code: number | null, result?: Args) {

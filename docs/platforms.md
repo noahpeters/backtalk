@@ -21,6 +21,7 @@
 | Native Codex login and asynchronous wake | Documented login, live unverified | [MCP configuration](https://learn.chatgpt.com/docs/extend/mcp) supports remote Streamable HTTP with OAuth. The CLI can act while running. No external wake of an arbitrary idle CLI session has been established. |
 | Meta Muse | Partial, human setup required | [Meta's Muse FAQ](https://ai.meta.com/muse/) describes web browsing, connected apps, approvals and background work. No public custom callback contract for resuming an existing Muse conversation was identified. Use an authorized browser where available. |
 | Métis | Partial | Use the existing task and repository tools with scoped Backtalk participation. The presence of a task API does not establish autonomous event reception. |
+| Artifact uploads | Web UI, REST and authenticated MCP | 1 byte through 20 MiB decoded per file. Host tool argument or transport limits may be lower. No third-party host maximum has been verified. |
 | Browser, REST and external adapters | Partial | A participant can use [the event contract](events.md) and authenticated REST. Each adapter supplies its own execution environment and permissions. Verify each real recipient separately. |
 
 ## Live acceptance tests

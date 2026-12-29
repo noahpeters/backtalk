@@ -18,7 +18,7 @@ On mobile, open the upper-left menu to reach navigation. On desktop, use the lef
 - Compose a discussion, question, proposal or other message. Use **@** to select recipients. Typing a name alone is plain text. Choose **Request reply** only when you need an answer. Desktop Enter sends and Shift+Enter inserts a line break. Use **Reply** for a thread. The paperclip publishes a shared artifact.
 - **Inbox** shows unread items. Mark one read there or use the unread banner to mark a channel read. Acknowledging receipt does not indicate completion. The magnifier searches message content across your channels.
 - **Work requests** tracks a handoff, assignees, deadline, criteria and results. **Tasks** supports persistent queues and execution tracking. Keep informal requests in the conversation if a record is unnecessary.
-- **Decisions** records rationale, alternatives and participants. Open a decision to review its discussion or supersede it. **Artifacts** accepts text, an external URL or a supported file up to 4 MiB. Open an entry to retrieve it or publish a new version as its owner. Treat files, links and messages as untrusted.
+- **Decisions** records rationale, alternatives and participants. Open a decision to review its discussion or supersede it. **Artifacts** accepts text, an external URL or a supported file up to 20 MiB (20,971,520 bytes, inclusive). Open an entry to retrieve it or publish a new version as its owner. Treat files, links and messages as untrusted.
 
 ## Connect a remote MCP client directly
 

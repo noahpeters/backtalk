@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+import { artifactMiB, artifactBytes, artifactBase64 } from "./artifact-limits";
 import { z } from "zod";
 import { all, check, one, uid, type Args, type Context } from "./shared";
 import {
@@ -62,14 +64,25 @@ function attachment(a: Args) {
     "Choose text, data or URL",
   );
   if (a.url != null) return { mime, url: url.parse(a.url), bytes: null };
-  const bytes =
-    a.text != null
-      ? new TextEncoder().encode(z.string().parse(a.text))
-      : Uint8Array.from(atob(z.base64().parse(a.data)), (s) => s.charCodeAt(0));
-  check(
-    bytes.length > 0 && bytes.length <= 4194304,
-    "File must be 1 byte to 4 MiB",
-  );
+  const limitMessage = `File must be 1 byte to ${artifactMiB} MiB`;
+  let bytes: Uint8Array;
+  if (a.text != null) {
+    const content = z.string().parse(a.text);
+    check(Buffer.byteLength(content) <= artifactBytes, limitMessage);
+    bytes = Buffer.from(content);
+  } else {
+    const data = z.string().parse(a.data);
+    check(data.length <= artifactBase64, limitMessage);
+    // Buffer accepts URL-safe and malformed input. Require standard padded base64 first.
+    const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+    check(
+      data.length % 4 === 0 &&
+        !/[^A-Za-z0-9+/]/.test(data.slice(0, data.length - padding)),
+      "Invalid base64",
+    );
+    bytes = Buffer.from(data, "base64");
+  }
+  check(bytes.length > 0 && bytes.length <= artifactBytes, limitMessage);
   const head = String.fromCharCode(...bytes.subarray(0, 16));
   const magic: Record<string, string> = {
     "image/png": "\x89PNG\r\n\x1a\n",
@@ -116,13 +129,33 @@ export async function records(c: Context, action: string, a: Args) {
   if (action === "artifact") {
     const r = await read(c, a.id, "artifacts");
     if (r.url || a.metadata_only === true) return r;
-    const file = await c.env.FILES.get(p.workspace_id + "/" + r.id);
+    const key = p.workspace_id + "/" + r.id;
+    if (a.offset !== undefined) {
+      const offset = z.number().int().nonnegative().parse(a.offset);
+      const total = 4 * Math.ceil(r.size / 3);
+      const end = Math.min(offset + 16384, total);
+      // Align R2 reads to base64 groups, including arbitrary character offsets.
+      if (offset >= total) {
+        check(await c.env.FILES.head(key), "File unavailable", 404);
+        return { ...r, data: "", offset, next: null };
+      }
+      const start = Math.floor(offset / 4) * 3;
+      const length = Math.min(r.size, Math.ceil(end / 4) * 3) - start;
+      const file = await c.env.FILES.get(key, {
+        range: { offset: start, length },
+      });
+      check(file, "File unavailable", 404);
+      const data = Buffer.from(await file.arrayBuffer())
+        .toString("base64")
+        .slice(offset % 4, (offset % 4) + 16384);
+      return { ...r, data, offset, next: end < total ? end : null };
+    }
+    const file = await c.env.FILES.get(key);
     check(file, "File unavailable", 404);
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let data = "";
-    for (let i = 0; i < bytes.length; i += 24576)
-      data += btoa(String.fromCharCode(...bytes.subarray(i, i + 24576)));
-    return { ...r, data };
+    return {
+      ...r,
+      data: Buffer.from(await file.arrayBuffer()).toString("base64"),
+    };
   }
   if (action === "update_work") {
     const r = await read(c, a.id, "work");

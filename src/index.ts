@@ -1,5 +1,6 @@
+import { ordinaryLimit, publishLimit, readJson } from "./request";
 import { ZodError } from "zod";
-import { check, Fault, hash, one, run, type Env, type Args } from "./shared";
+import { check, Fault, hash, one, run, type Env } from "./shared";
 import { execute, reads, bootstrap, enroll, authenticate } from "./core";
 import { deliverQueue, recover } from "./delivery";
 import { recoverTasks } from "./tasks";
@@ -15,12 +16,6 @@ const json = (body: unknown, status = 200) =>
     },
   });
 async function bounded(req: Request) {
-  const max = 6 * 1024 * 1024;
-  check(
-    Number(req.headers.get("content-length")) <= max,
-    "Request too large",
-    413,
-  );
   if (!req.body || req.headers.has("content-length")) return req;
   const reader = req.body.getReader(),
     chunks: Uint8Array[] = [];
@@ -29,7 +24,7 @@ async function bounded(req: Request) {
     const { value, done } = await reader.read();
     if (done) break;
     n += value.byteLength;
-    check(n <= max, "Request too large", 413);
+    check(n <= ordinaryLimit, "Request too large", 413);
     chunks.push(value);
   }
   const buffer = new Uint8Array(n);
@@ -82,7 +77,15 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
     out.headers.set("X-Content-Type-Options", "nosniff");
     return out;
   }
-  req = await bounded(req);
+  const publish = path === "/api/publish" && req.method === "POST";
+  const rpc = path === "/mcp" && req.method === "POST";
+  check(
+    Number(req.headers.get("content-length")) <=
+      (publish || rpc ? publishLimit : ordinaryLimit),
+    "Request too large",
+    413,
+  );
+  if (integration && !rpc) req = await bounded(req);
   const action = path.slice(5),
     isPublic = action === "bootstrap" || action === "enroll";
   if (!path.startsWith("/.well-known/")) {
@@ -120,21 +123,22 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
       "Use application/json",
       415,
     );
-  const args: Args = get
+  // Authenticate protected routes before parsing large bodies.
+  const token = req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
+  const actor = !isPublic && token ? await authenticate(env, token) : null;
+  if (!isPublic) check(actor, "Bearer credential required", 401);
+  const args = get
     ? Object.fromEntries(url.searchParams)
-    : await req.json();
+    : await readJson(req, publish ? "publish" : "ordinary");
   check(
     args && typeof args === "object" && !Array.isArray(args),
     "Expected object",
   );
-  if (isPublic)
+  if (!actor)
     return json(
       await (action === "bootstrap" ? bootstrap : enroll)(env, args),
       201,
     );
-  const token = req.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1];
-  check(token, "Bearer credential required", 401);
-  const actor = await authenticate(env, token);
   const result = await execute(
     { env, ctx, db: env.DB, actor, request: req },
     action,
