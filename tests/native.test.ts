@@ -284,6 +284,168 @@ it("advertises MCP Events on both protocol paths, validates metadata, schema and
   ).toMatchObject({ error: { code: -32602 } });
 });
 
+it("traces OAuth stages only during the window without recording private input", async () => {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    for (const until of [
+      undefined,
+      "invalid",
+      "Infinity",
+      String(Date.now() - 1),
+    ]) {
+      f.env.MCP_OAUTH_LOG_UNTIL_MS = until;
+      await dcr("https://private.example/route");
+    }
+    expect(log).not.toHaveBeenCalled();
+    f.env.MCP_OAUTH_LOG_UNTIL_MS = String(Date.now() + 60_000);
+    await request("/oauth/unknown");
+    await request("/oauth/revoke", form({ client_id, token: "private" }));
+    expect(log).not.toHaveBeenCalled();
+    await request("/mcp", { method: "POST" });
+    await request("/.well-known/oauth-protected-resource/mcp");
+    await request("/.well-known/oauth-authorization-server");
+    await request("/oauth/register", {
+      method: "OPTIONS",
+      headers: { Origin: "https://private.example" },
+    });
+    const register = (uri: string, method: string) =>
+      request("/oauth/register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          Cookie: "private",
+        },
+        body: JSON.stringify({
+          redirect_uris: [uri],
+          token_endpoint_auth_method: method,
+          scope: "private",
+          client_name: "private",
+        }),
+      });
+    const rejected = await register(
+      "https://private.example/route?key=private",
+      "private",
+    );
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toEqual({ error: "invalid_redirect_uri" });
+    expect(
+      await (await register(redirect_uri, "client_secret_basic")).json(),
+    ).toEqual({ error: "invalid_client_metadata" });
+    const unknown = await request("/oauth/register", {
+      method: "POST",
+      body: "private",
+    });
+    expect(unknown.status).toBe(400);
+    await dcr();
+    const missing = new URL(origin + authorizePath());
+    missing.searchParams.delete("resource");
+    expect((await request(missing.pathname + missing.search)).status).toBe(400);
+    await request(authorizePath("read private"));
+    await request(
+      authorizePath(),
+      form({ consent: "deny", credential: "private" }),
+    );
+    const value = await code();
+    expect((await exchange(value, "private")).error).toBe("invalid_grant");
+    const issued = await exchange(value);
+    expect(issued.scope).toBe("read write");
+    const entries = log.mock.calls.map(([entry]) => entry);
+    expect(entries.map((e) => [e.stage, e.http_status, e.error])).toEqual([
+      ["mcp", 401, "invalid_token"],
+      ["resource", 200, null],
+      ["issuer", 200, null],
+      ["register", 404, "not_found"],
+      ["register", 400, "invalid_redirect_uri"],
+      ["register", 400, "invalid_client_metadata"],
+      ["register", 400, "invalid_request"],
+      ["register", 201, null],
+      ["authorize", 400, "invalid_request"],
+      ["authorize", 400, "invalid_scope"],
+      ["authorize", 303, "access_denied"],
+      ["authorize", 303, null],
+      ["token", 400, "invalid_grant"],
+      ["token", 200, null],
+    ]);
+    expect(entries[4]).toEqual({
+      event: "mcp_oauth",
+      stage: "register",
+      method: "POST",
+      origin: "absent",
+      content_type: "application/json",
+      http_status: 400,
+      error: "invalid_redirect_uri",
+      redirect_count: 1,
+      all_https: true,
+      client_auth: "other",
+      scope: "other",
+    });
+    expect(entries[5].client_auth).toBe("client_secret_basic");
+    expect(entries[8]).toMatchObject({
+      resource: "missing",
+      pkce: "S256",
+      challenge_valid: true,
+    });
+    expect(entries[13]).toMatchObject({
+      resource: "exact",
+      verifier_present: true,
+      client_auth: "none",
+    });
+    const output = JSON.stringify(log.mock.calls);
+    for (const secret of [
+      "private",
+      "nonce",
+      owner,
+      client_id,
+      redirect_uri,
+      origin,
+      verifier,
+      value,
+      issued.access_token,
+      issued.refresh_token,
+      missing.searchParams.get("code_challenge")!,
+    ])
+      expect(output.includes(secret)).toBe(false);
+    f.env.MCP_OAUTH_LOG_UNTIL_MS = String(Date.now() - 1);
+    await dcr();
+    expect(log.mock.calls).toHaveLength(entries.length);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it("keeps the pinned Codex client and its registered loopback path bound to S256 and the MCP resource", async () => {
+  client_id = "https://chatgpt.com/oauth/codex/client.json";
+  const loopback = "http://127.0.0.1/callback";
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (input) => {
+      expect(input).toBe(client_id);
+      return Response.json({
+        client_id,
+        redirect_uris: [loopback],
+        token_endpoint_auth_methods_supported: ["none"],
+      });
+    });
+  try {
+    const path = new URL(origin + authorizePath());
+    path.searchParams.set("redirect_uri", "http://127.0.0.1:4177/callback");
+    const get = () => request(path.pathname + path.search);
+    expect((await get()).status).toBe(200);
+    path.searchParams.set("code_challenge_method", "plain");
+    expect((await get()).status).toBe(400);
+    path.searchParams.set("code_challenge_method", "S256");
+    path.searchParams.set(
+      "redirect_uri",
+      "http://127.0.0.1:4177/callback/other",
+    );
+    expect(await (await get()).json()).toEqual({
+      error: "invalid_redirect_uri",
+    });
+  } finally {
+    mock.mockRestore();
+  }
+});
+
 it("enforces PKCE, exact redirect and audience, rotates refresh tokens and detects reuse", async () => {
   expect((await dcr("https://attacker.test/callback")).status).toBe(400);
   expect((await dcr("http://127.0.0.1:4177/callback")).status).toBe(201);

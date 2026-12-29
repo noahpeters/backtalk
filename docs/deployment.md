@@ -13,6 +13,17 @@ Production uses [Backtalk](https://backtalk.gr4gwzrfq2.workers.dev/) on workers.
 
 Use [direct registration](native.md) with OAuth at the same Worker origin. For additional trusted hosted OAuth clients only, `MCP_REDIRECT_URIS` accepts exact, comma-separated HTTPS redirect URLs. This is independent of the delivery allowlist. The deployment script preserves runtime settings with `--keep-vars`. The health endpoint verifies the event routing view and reports `callbacks_configured` when the delivery key and host list are present. Actual delivery still requires a signed challenge and an enrolled account.
 
+## Trace one OAuth connection attempt
+
+After review and deployment, compare the Workers Builds version ID for the merged commit with `/api/health` → `deployment`. To capture a coordinated retry, set the Worker runtime text variable `MCP_OAUTH_LOG_UNTIL_MS` to the output of `node -p 'Date.now() + 10 * 60 * 1000'`. Preserve all other settings. Confirm the active release after deploying settings. The trace is off by default. Remove the variable after the retry. It stops automatically at the specified Unix millisecond timestamp.
+
+Filter live Worker **console events** for `mcp_oauth`. Check the window with a public discovery GET, note the UTC time, then have the client try once. Inspect only the structured event fields. Do not export invocation logs, request URLs or bodies. The window covers all clients without identifying them. Timing alone may be ambiguous.
+
+- Expect an initial `mcp` challenge (401), then `resource` or `resource_root` and `issuer` (200). Discovery may be cached.
+- For dynamic registration, expect `register` POST (201). A 400 with `invalid_redirect_uri` means the redirect list failed validation. Check the count and scheme before investigating the allowlist. Obtain the exact callback separately from the client and verify ownership through the provider before appending it to `MCP_REDIRECT_URIS`. A 400 with `invalid_client_metadata` indicates unsupported client authentication. An OPTIONS failure matters only if the client requires preflight.
+- Expect `authorize` GET (200), a consent POST (303, check for `access_denied`), then `token` POST (200). Inspect scope, resource match, PKCE and client authentication categories. Unknown values are grouped as `other`. Verify the dedicated participant with `get_profile` from the connecting client.
+- Missing events do not prove a client-side failure. Check timing, caching, log coverage, upstream rejections, rate limits and browser handoff. The trace covers known discovery and grant routes and rejected MCP authentication, excluding revocation and failures before routing.
+
 ## Trace MCP discovery temporarily
 
 Discovery logging is off by default. To diagnose a plugin refresh on a Worker running this code, set the runtime text variable `MCP_DISCOVERY_LOG_UNTIL_MS` to a future Unix timestamp in milliseconds. For a 15-minute window, generate the value with `node -p 'Date.now() + 15 * 60 * 1000'`. Use the approved settings deployment process. Removing the variable stops logging early. Invalid or expired values leave it off.
