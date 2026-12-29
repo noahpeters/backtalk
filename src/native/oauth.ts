@@ -1,3 +1,4 @@
+import { category, oauthTrace, type Trace } from "./oauth-trace";
 import { actorByHash, authenticate, enroll } from "../access";
 import { z, ZodError } from "zod";
 import {
@@ -88,24 +89,52 @@ export async function identify(
   return { ...actor, scopes: allowed, grant_id: g.id, client_id: g.client_id };
 }
 
-async function register(req: Request, env: Env) {
+function failure(trace: Trace, error: string, status = 400) {
+  if (trace) trace.error = error;
+  return json({ error }, status);
+}
+
+function describeScope(value: unknown) {
+  if (typeof value !== "string") return value == null ? "missing" : "other";
+  const requested = value.trim().split(" ");
+  return requested.every((s) => scopes.includes(s))
+    ? scopes.filter((s) => requested.includes(s)).join(" ")
+    : "other";
+}
+
+async function register(req: Request, env: Env, trace: Trace) {
   const data = await req.json<{
     redirect_uris: unknown[];
     token_endpoint_auth_method?: string;
+    scope?: unknown;
   }>();
   const uris = data?.redirect_uris;
+  if (trace) {
+    trace.fields.client_auth = category(data?.token_endpoint_auth_method, [
+      "none",
+      "client_secret_basic",
+      "client_secret_post",
+      "private_key_jwt",
+    ]);
+    trace.fields.scope = describeScope(data?.scope);
+    trace.fields.redirect_count = Array.isArray(uris) ? uris.length : 0;
+    if (Array.isArray(uris) && uris.length && uris.length <= 10)
+      trace.fields.all_https = uris.every(
+        (uri) => typeof uri === "string" && uri.startsWith("https://"),
+      );
+  }
   if (
     !Array.isArray(uris) ||
     !uris.length ||
     uris.length > 10 ||
     !uris.every((uri) => validRedirect(uri, env))
   )
-    return json({ error: "invalid_redirect_uri" }, 400);
+    return failure(trace, "invalid_redirect_uri");
   if (
     data.token_endpoint_auth_method &&
     data.token_endpoint_auth_method !== "none"
   )
-    return json({ error: "invalid_client_metadata" }, 400);
+    return failure(trace, "invalid_client_metadata");
   const list = JSON.stringify([...new Set(uris)].sort());
   const id = "bt_" + (await hash(list));
   await run(
@@ -189,7 +218,7 @@ async function clientMetadata(id: string, env: Env) {
   }
 }
 
-async function authorize(req: Request, env: Env, u: URL) {
+async function authorize(req: Request, env: Env, u: URL, trace: Trace) {
   const q = u.searchParams,
     id = q.get("client_id"),
     uri = q.get("redirect_uri"),
@@ -295,7 +324,10 @@ async function authorize(req: Request, env: Env, u: URL) {
       Date.now() + 120000,
     );
     dest.searchParams.set("code", code);
-  } else dest.searchParams.set("error", "access_denied");
+  } else {
+    if (trace) trace.error = "access_denied";
+    dest.searchParams.set("error", "access_denied");
+  }
   return new Response(null, {
     status: 303,
     headers: { ...noStore, Location: dest.href },
@@ -313,10 +345,26 @@ async function pkce(verifier: string) {
     .replace(/=+$/, "");
 }
 
-async function token(req: Request, env: Env, resource: string) {
+async function token(req: Request, env: Env, resource: string, trace: Trace) {
   const q = new URLSearchParams(await req.text());
   const client = q.get("client_id"),
     type = q.get("grant_type");
+  if (trace) {
+    trace.fields.grant = category(type, grants);
+    trace.fields.resource = resourceMatch(q, resource);
+    trace.fields.verifier_present = q.has("code_verifier");
+    trace.fields.client_auth = /^Basic /i.test(
+      req.headers.get("Authorization") ?? "",
+    )
+      ? "client_secret_basic"
+      : req.headers.has("Authorization")
+        ? "other_header"
+        : q.has("client_secret")
+          ? "client_secret_post"
+          : q.has("client_assertion")
+            ? "assertion"
+            : "none";
+  }
   check(type && grants.includes(type), "unsupported_grant_type");
   const refresh = type === "refresh_token";
   check(
@@ -343,7 +391,7 @@ async function token(req: Request, env: Env, resource: string) {
         resource,
         key,
       );
-    return json({ error: "invalid_grant" }, 400);
+    return failure(trace, "invalid_grant");
   }
   if (!refresh) {
     const verifier = q.get("code_verifier");
@@ -381,7 +429,7 @@ async function token(req: Request, env: Env, resource: string) {
         ]
       : [update],
   );
-  if (!result.meta.changes) return json({ error: "invalid_grant" }, 400);
+  if (!result.meta.changes) return failure(trace, "invalid_grant");
   return json({
     access_token: access,
     token_type: "Bearer",
@@ -391,9 +439,44 @@ async function token(req: Request, env: Env, resource: string) {
   });
 }
 
+function resourceMatch(q: URLSearchParams, resource: string) {
+  return !q.has("resource")
+    ? "missing"
+    : q.get("resource") === resource
+      ? "exact"
+      : "other";
+}
+
 export async function oauth(req: Request, env: Env) {
-  const url = new URL(req.url),
-    path = url.pathname,
+  const url = new URL(req.url);
+  const trace = oauthTrace(req, env, url);
+  if (!trace) return respond(req, env, url, trace);
+  if (url.pathname === "/oauth/authorize") {
+    const q = url.searchParams;
+    trace.fields.resource = resourceMatch(q, url.origin + "/mcp");
+    trace.fields.scope = describeScope(q.get("scope"));
+    trace.fields.response_type = category(q.get("response_type"), ["code"]);
+    trace.fields.pkce = category(q.get("code_challenge_method"), [
+      "S256",
+      "plain",
+    ]);
+    trace.fields.challenge_valid = /^[\w-]{43}$/.test(
+      q.get("code_challenge") ?? "",
+    );
+    trace.fields.client = !q.get("client_id")
+      ? "missing"
+      : q.get("client_id")?.startsWith("https://")
+        ? "https"
+        : "opaque";
+    trace.fields.redirect_present = !!q.get("redirect_uri");
+  }
+  const response = await respond(req, env, url, trace);
+  trace.record(response.status, trace.error);
+  return response;
+}
+
+async function respond(req: Request, env: Env, url: URL, trace: Trace) {
+  const path = url.pathname,
     origin = url.origin,
     resource = origin + "/mcp";
   try {
@@ -431,10 +514,11 @@ export async function oauth(req: Request, env: Env) {
       });
     }
     if (path === "/oauth/authorize" && ["GET", "POST"].includes(req.method))
-      return await authorize(req, env, url);
+      return await authorize(req, env, url, trace);
     if (req.method === "POST") {
-      if (path === "/oauth/register") return await register(req, env);
-      if (path === "/oauth/token") return await token(req, env, resource);
+      if (path === "/oauth/register") return await register(req, env, trace);
+      if (path === "/oauth/token")
+        return await token(req, env, resource, trace);
       if (path === "/oauth/revoke") {
         const q = new URLSearchParams(await req.text()),
           value = await hash(q.get("token") || "");
@@ -449,24 +533,21 @@ export async function oauth(req: Request, env: Env) {
         return new Response(null, { status: 200, headers: noStore });
       }
     }
-    return json({ error: "not_found" }, 404);
+    return failure(trace, "not_found", 404);
   } catch (e) {
     if (e instanceof SyntaxError || e instanceof ZodError)
-      return json({ error: "invalid_request" }, 400);
+      return failure(trace, "invalid_request");
     if (e instanceof Fault && e.status === 503)
-      return json({ error: "temporarily_unavailable" }, 503);
+      return failure(trace, "temporarily_unavailable", 503);
     if (e instanceof Fault && e.status === 403)
-      return json({ error: "access_denied" }, 403);
+      return failure(trace, "access_denied", 403);
     if (e instanceof Fault)
-      return json(
-        {
-          error:
-            e.message.startsWith("invalid_") ||
-            e.message === "unsupported_grant_type"
-              ? e.message
-              : "access_denied",
-        },
-        400,
+      return failure(
+        trace,
+        e.message.startsWith("invalid_") ||
+          e.message === "unsupported_grant_type"
+          ? e.message
+          : "access_denied",
       );
     throw e;
   }

@@ -1,6 +1,7 @@
 import { mcpEvent } from "./delivery";
 import { conversation } from "./native/conversations";
 import { call, tools, conversationTools } from "./native/tools";
+import { oauthTrace } from "./native/oauth-trace";
 import { challenge, identify, oauth } from "./native/oauth";
 import { type Args, type Env, Fault } from "./shared";
 
@@ -27,17 +28,23 @@ export async function native(
     origin = url.origin;
   if (url.pathname !== "/mcp") return oauth(request, env);
   const sender = request.headers.get("Origin");
-  if (sender && sender !== origin && sender !== "https://chatgpt.com")
+  if (sender && sender !== origin && sender !== "https://chatgpt.com") {
+    oauthTrace(request, env, url)?.record(403, "access_denied");
     return new Response(null, { status: 403 });
+  }
+  const unauthorized = () => {
+    oauthTrace(request, env, url)?.record(401, "invalid_token");
+    return challenge(origin);
+  };
   const token = request.headers
     .get("Authorization")
     ?.match(/^Bearer (\S+)$/i)?.[1];
-  if (!token) return challenge(origin);
+  if (!token) return unauthorized();
   const actor = await identify(env, token, origin + "/mcp").catch((e) => {
     if (e instanceof Fault) return null;
     throw e;
   });
-  if (!actor || !actor.scopes.includes("read")) return challenge(origin);
+  if (!actor || !actor.scopes.includes("read")) return unauthorized();
   if (request.method !== "POST")
     return new Response(null, { status: 405, headers: { Allow: "POST" } });
   if (
