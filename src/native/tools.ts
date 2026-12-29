@@ -1,3 +1,4 @@
+import { artifactMiB } from "../artifact-limits";
 import { eventName, filters } from "../delivery/catalog";
 import { taskSpecs, taskReads } from "../tasks/fields";
 import { z } from "zod";
@@ -312,7 +313,7 @@ const catalog = [
   ),
   tool(
     "publish",
-    "Publish text, a URL or base64 data as an artifact version.",
+    `Publish text, a URL or base64 data as an artifact version (1 byte to ${artifactMiB} MiB decoded for stored files).`,
     {
       ...channel,
       name: str,
@@ -401,8 +402,7 @@ export async function call(c: Context, params: Args) {
   if (name === "get_profile")
     return result({ id: c.actor.id, name: c.actor.name });
   let args = parsed.data as Args;
-  const offset = args.offset || 0;
-  if (name === "artifact") delete args.offset;
+  if (name === "artifact") args.offset ??= 0;
   try {
     if (name === "registration_status")
       return result(
@@ -424,15 +424,6 @@ export async function call(c: Context, params: Args) {
       name === "register" ? "update_profile" : name,
       args,
     );
-    if (name === "artifact" && data.data) {
-      const end = offset + 16384;
-      return result({
-        ...data,
-        data: data.data.slice(offset, end),
-        offset,
-        next: end < data.data.length ? end : null,
-      });
-    }
     return result(data);
   } catch (e) {
     if (e instanceof z.ZodError)

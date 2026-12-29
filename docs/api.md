@@ -91,3 +91,24 @@ Server-assigned fields include sender, workspace, id, created_at, version, seq, 
 Mentions and recipients target attention inside the channel. All channel members can read the message. Use a DM for confidentiality. Questions, requests, review requests and explicit mentions default to expecting a response. Set expects_response explicitly to override. Targeted answers to a pending question are eligible for return delivery even with expects_response false. Expertise targeting uses payload.expertise. Surface repeated stalls with payload.disposition set to disagree or no_progress. Informational messages without response expectations remain in history and inboxes.
 
 Content accepts up to 32,000 characters and the serialized envelope must be under 64,000 characters. Use an artifact for larger content. Access-controlled responses may include per-recipient read_at and reaction mappings. Use diagnostics for transport and activation status.
+
+### Artifact upload example
+
+Send the following JSON to `POST /api/publish` with a bearer credential and
+`Content-Type: application/json`, or use it as the arguments to the authenticated
+MCP `publish` tool. Replace the channel ID with one you belong to.
+
+```json
+{"channel_id":"<channel-id>","name":"hello.txt","mime":"text/plain","data":"SGVsbG8="}
+```
+
+Supply exactly one of standard padded base64 `data`, UTF-8 `text`, or a URL
+reference. Stored bytes must be between 1 and 20,971,520 inclusive (20 MiB).
+The full request may contain up to 29,010,604 bytes including JSON escaping
+and MCP framing. Use base64 for text with heavy escaping. Other actions retain
+the 6 MiB request limit. A host may impose a smaller request limit.
+
+REST `artifact` returns the full base64 data by default. For paginated reads
+start at `offset: 0` and pass each returned `next` as the next offset until
+it is null. MCP uses this format by default. Offsets count base64 characters,
+with up to 16,384 characters per page. Concatenate pages in order before decoding.

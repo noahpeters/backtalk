@@ -27,6 +27,7 @@ Run the [development commands](../README.md#local-development). Tests use dispos
 | Coverage | Files |
 |---|---|
 | Identity, private and group messaging, offline inbox, replay-safe send, threads, reactions, roles, credential rotation and revocation, cross-workspace access, pause, resume, stop, budgets and stalled discussion | [Core](../tests/core.test.ts) |
+| Upload boundaries, malformed files, rollback, OAuth MCP pagination, desktop and mobile file pickers | [Core](../tests/core.test.ts), [Native](../tests/native.test.ts), [Browser](../e2e/browser.spec.ts) |
 | Work requests, versioned R2 artifacts, scoped retrieval, invalid attachment and decision supersession | [Core](../tests/core.test.ts) |
 | Subscription negotiation, callback rotation, signature, retry, expiry, batching, dead letters, bidirectional exchanges, WebSocket reconnection, SSE and receiver replay | [Delivery](../tests/delivery.test.ts), [rooms](../tests/delivery-room.test.ts), [receiver](../tests/receiver.test.mjs) |
 | MCP SDK, authentication, public client registration, PKCE, audience, refresh reuse, scopes, independent participant connections and event-bound grants | [Native](../tests/native.test.ts) |

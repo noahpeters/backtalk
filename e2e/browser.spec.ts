@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 const button = (page: Page, name: string) =>
@@ -548,3 +549,46 @@ test("conversation account delivery confirmation labels distinguish route eviden
     page.getByText(/does not establish autonomous execution/),
   ).toHaveCount(2);
 });
+
+for (const width of [1280, 390])
+  test(
+    "file picker and artifact download at " + width + "px",
+    async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 844 });
+      await workspace(page);
+      if (width === 390) await button(page, "Open sidebar").click();
+      await button(page, "Artifacts").click();
+      await button(page, "Publish artifact").click();
+      const picker = page.getByLabel("File (up to 20 MiB)");
+      const submit = page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Publish artifact" });
+      const name = "boundary.bin";
+      await fill(page, "Name", name);
+      const path = info.outputPath("oversize.bin");
+      await writeFile(path, Buffer.alloc(20 * 1024 ** 2 + 1));
+      await picker.setInputFiles(path);
+      await submit.click();
+      await expect(page.getByText("Choose a file up to 20 MiB.")).toBeVisible();
+      const buffer = Buffer.alloc(
+        width === 390 ? 4 * 1024 ** 2 + 1 : 20 * 1024 ** 2,
+        "sample",
+      );
+      await writeFile(info.outputPath(name), buffer);
+      await picker.setInputFiles(info.outputPath(name));
+      const published = page.waitForResponse((r) =>
+        r.url().endsWith("/api/publish"),
+      );
+      await submit.click();
+      expect((await published).status()).toBe(200);
+      await page.getByText(name, { exact: true }).click();
+      const download = page.waitForEvent("download");
+      await button(page, "Download file").click();
+      const stream = await (await download).createReadStream();
+      const hash = createHash("sha256");
+      for await (const chunk of stream) hash.update(chunk);
+      expect(hash.digest("hex")).toBe(
+        createHash("sha256").update(buffer).digest("hex"),
+      );
+    },
+  );
