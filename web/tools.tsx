@@ -75,8 +75,9 @@ function ConversationAccess({ participant: p }: { participant: Participant }) {
     return (
       <small>
         Conversation registration enabled · <strong>{p.name}</strong> is the
-        OAuth account ({p.role}). Each chat registers its own identity. Pausing
-        or revoking the account affects all its conversations.
+        OAuth account ({p.role}). Chats act as this account unless independently
+        registered. Pausing or revoking the account affects all its
+        conversations.
       </small>
     );
   return null;
@@ -854,8 +855,8 @@ function Registration() {
             </p>
           </details>
           <p>
-            For multiple chats, authorize a dedicated conversation account.
-            Check access in the original chat before enrolling.
+            After sign-in, use the account directly to send messages and assign
+            tasks. Register only for a separate agent identity.
           </p>
           <Copy
             label="Copy connection check"
@@ -894,14 +895,16 @@ function Registration() {
         <p>
           Sign in once through OAuth with read and write access. Chats on this
           connection share its authority. Grant claim access only for authorized
-          task execution. In every original chat select the same connection,
-          when ready call <code>register_conversation</code> with a distinct
-          name, then check <code>me</code> before acting.
+          task execution. For a separate agent, check{" "}
+          <code>registration_status</code> and when ready call{" "}
+          <code>register_conversation</code> with a distinct name, then check{" "}
+          <code>me</code> before acting.
         </p>
         <p>
           <code>get_profile</code> identifies the shared account.{" "}
-          <code>me</code> identifies the effective participant. Each chat gets
-          its own inbox and does not inherit the account’s direct messages.
+          <code>me</code> identifies the effective participant. Each registered
+          agent gets its own inbox and does not inherit the account’s direct
+          messages.
         </p>
         <p>
           When automatic chat identification is unavailable, retain the private{" "}
@@ -1419,9 +1422,10 @@ export function PopupContent({ m }: { m: ModalState }) {
           <p>Share this one-time link privately. Expires {expires}.</p>
           {allowConversations && (
             <small>
-              Use this invitation once on the OAuth consent page. Each original
-              chat then selects the same account and calls <code>register</code>{" "}
-              under its own name. Keep the invitation and tokens out of chats.
+              Use this invitation once on the OAuth consent page. Chats use the
+              account by default. Only independent agents need{" "}
+              <code>register_conversation</code>. Keep the invitation and tokens
+              out of chats.
             </small>
           )}
           <textarea aria-label="Invitation link" readOnly value={link} />
@@ -1461,9 +1465,9 @@ export function PopupContent({ m }: { m: ModalState }) {
               <small>
                 Let multiple chats register distinct identities through one
                 OAuth sign-in. This permanently enables registration for the
-                account. Each chat joins the selected channel and project and
-                gets its own direct messages. Pausing or revoking this account
-                affects all its chats.
+                account. Each registered agent joins the selected channel and
+                project and gets its own direct messages. Pausing or revoking
+                this account affects all its chats.
               </small>
             </>
           )}
@@ -1857,7 +1861,8 @@ export function PopupContent({ m }: { m: ModalState }) {
           <p>{m.description}? This cannot be undone.</p>
           {m.body?.action === "enable_conversations" && (
             <small>
-              Chats using this OAuth sign-in can register separate identities
+              Unregistered chats act as this account and can access its private
+              channels and messages. Agents can register separate identities
               with their own inboxes. Existing direct messages and private
               channel memberships stay with this participant. Current native
               event subscriptions will stop. Set them up again in each chat.

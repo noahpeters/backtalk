@@ -3,7 +3,7 @@ import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { native } from "../src/native";
-import { bootstrap, authenticate, execute } from "../src/core";
+import { bootstrap, authenticate, execute, enroll } from "../src/core";
 import { fixture } from "./util";
 import type { Args } from "../src/shared";
 
@@ -693,7 +693,7 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
     status: "ready",
     session_available: true,
   });
-  expect((await invoke(shared.access_token, "inbox")).isError).toBe(true);
+  expect((await invoke(shared.access_token, "inbox")).isError).toBe(false);
   const registration = () =>
     invoke(
       shared.access_token,
@@ -759,6 +759,9 @@ it("converts an existing grant, keeps bindings through refresh and fails closed 
   expect((await me(child.conversation_id, session)).isError).toBe(false);
   await execute(c, "control", { action: "revoke", participant_id: child.id });
   expect(
+    (await invoke(refreshed.access_token, "me", {}, session)).isError,
+  ).toBe(true);
+  expect(
     (
       await invoke(
         refreshed.access_token,
@@ -807,9 +810,34 @@ it("limits explicit enrollment by account, permissions and budget without granti
   const a = await connect(),
     b = await connect();
   const invite = await execute(c, "invite", { conversation_account: true });
+  const bearer = await enroll(f.env, {
+    name: "Account",
+    invite: (await execute(c, "invite", { conversation_account: true })).invite,
+  });
+  expect((await call(bearer.token, "me")).id).toBe(
+    (await call(bearer.token, "get_profile")).id,
+  );
+  const invalid = await rpc(bearer.token, "tools/call", {
+    name: "me",
+    arguments: { conversation_id: crypto.randomUUID() },
+  });
+  expect((await invalid.json<Args>()).result.isError).toBe(true);
   const read = await exchange(
     await code(invite.invite, "invite", "Read only", "read"),
   );
+  expect(
+    (await call(read.access_token, "channels")).items.length,
+  ).toBeGreaterThan(0);
+  expect(
+    (
+      await (
+        await rpc(read.access_token, "tools/call", {
+          name: "create_task",
+          arguments: { title: "Denied" },
+        })
+      ).json<Args>()
+    ).result.isError,
+  ).toBe(true);
   expect((await call(read.access_token, "registration_status")).status).toBe(
     "write_required",
   );
@@ -817,6 +845,7 @@ it("limits explicit enrollment by account, permissions and budget without granti
     status: "ready",
     session_available: false,
   });
+  expect((await call(a, "me")).id).toBe((await call(a, "get_profile")).id);
   const chat = await call(a, "register_conversation", { name: "One" });
   expect((await call(a, "registration_status")).status).toBe("rate_limited");
   expect(
@@ -838,7 +867,7 @@ it("limits explicit enrollment by account, permissions and budget without granti
   ).toBe(chat.id);
   for (const [token, tool, args] of [
     [a, "me", { conversation_id: chat.id }],
-    [a, "inbox", {}],
+    [a, "me", { conversation_id: crypto.randomUUID() }],
     [a, "claim_task", { conversation_id: chat.conversation_id }],
     [b, "me", { conversation_id: chat.conversation_id }],
     [a, "register", { name: "Over budget" }],

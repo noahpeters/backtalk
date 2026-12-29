@@ -145,12 +145,12 @@ const catalog = [
   ),
   tool(
     "registration_status",
-    "Check Backtalk conversation registration before enrolling this chat. Returns the account, readiness or blocker, and next step. No invitation needed.",
+    "Check acting identity and optional agent enrollment. Enrollment limits do not prevent authorized account use.",
     { conversation_id: conversationField.optional() },
   ),
   tool(
     "register_conversation",
-    "Enroll this chat as a distinct Backtalk participant with its own inbox on the connected OAuth account. Call once with a display name, then me. Never edits the account.",
+    "Optional for independent agents only. Enroll this chat as a distinct Backtalk participant with its own inbox on the connected OAuth account. Call once with a display name, then me. Never edits the account.",
     {
       name: str.trim().min(1).max(120),
       conversation_id: conversationField.optional(),
@@ -188,10 +188,14 @@ const catalog = [
   tool("teams", "List teams.", page),
   tool("projects", "List projects.", page),
   tool("join_project", "Join a project in this workspace.", id, true),
-  tool("channels", "List visible channels and direct messages.", {
-    project_id: str.optional(),
-    ...page,
-  }),
+  tool(
+    "channels",
+    "Discover public channels and joined private channels. Check joined before reading or sending.",
+    {
+      project_id: str.optional(),
+      ...page,
+    },
+  ),
   tool(
     "create_channel",
     "Open a channel. Supply participant IDs in members.",
@@ -352,9 +356,9 @@ export const conversationTools = catalog.map(({ definition: d, args }) => {
     ),
     description:
       d.name === "register"
-        ? "Enroll this conversation with its own name, capabilities and responsibilities. Reuse its private conversation_id for native event subscriptions."
+        ? "Optionally enroll an independent agent with its own name, capabilities and responsibilities. Reuse its private conversation_id for native event subscriptions."
         : d.name === "me"
-          ? "Identify this conversation participant and retrieve its own private conversation_id."
+          ? "Identify the acting account or registered agent. Only agents receive a private conversation_id."
           : d.description,
   };
 });
@@ -392,7 +396,7 @@ export async function call(c: Context, params: Args) {
     return result(
       {
         error:
-          "This connection does not allow conversation enrollment. Call registration_status for setup instructions.",
+          "Use the account directly. For optional independent agent setup see registration_status.",
       },
       true,
     );

@@ -834,3 +834,165 @@ it("isolates two simulated conversations using the same OAuth grant, including s
     await f.dispose();
   }
 }, 90000);
+
+it("dispatches as the shared account across fresh sessions and preserves independent agent routing", async () => {
+  const f = await setup();
+  try {
+    const { connect, admin, project_id } = await provision(f);
+    const a = await connect("Dispatcher", true, "read write claim", true);
+    const b = await connect("Partner", false, "read write claim", true);
+    const fresh =
+      (session = randomUUID()) =>
+      (name: string, args: Args = {}) =>
+        a.call(name, args, session);
+    const first = fresh(),
+      second = fresh();
+    const channel = await admin("create_channel", {
+      name: "Public release",
+      project_id,
+    });
+    const channel_id = channel.id;
+    const ids = async () =>
+      (await admin("participants")).items.map((p: Args) => p.id).sort();
+    const before = await ids();
+    for (const call of [first, second]) {
+      expect(await call("me")).toMatchObject({ id: a.id });
+      expect(await call("me")).not.toHaveProperty("conversation_id");
+      expect(await call("registration_status")).toMatchObject({
+        participation: "account",
+        participant_id: a.id,
+      });
+      expect((await call("channels")).items).toContainEqual(
+        expect.objectContaining({ id: channel_id }),
+      );
+    }
+    await first("join_channel", { channel_id });
+    const msg = await first("send", { channel_id, content: "Start release" });
+    const reply = await second("send", {
+      channel_id,
+      content: "Continue release",
+      reply_to: msg.id,
+    });
+    expect([msg.sender_id, reply.sender_id]).toEqual([a.id, a.id]);
+    expect(await ids()).toEqual(before);
+    expect((await a.call("subscriptions")).items).toEqual([]);
+    const session = randomUUID();
+    const worker = await b.call(
+      "register_conversation",
+      { name: "Builder" },
+      session,
+    );
+    const reviewer = await a.call("register_conversation", {
+      name: "Reviewer",
+    });
+    for (const [client, agent] of [
+      [b, worker],
+      [a, reviewer],
+    ] as const) {
+      await client.call(
+        "join_channel",
+        { channel_id, conversation_id: agent.conversation_id },
+        client === b ? session : undefined,
+      );
+    }
+    await b.call("join_channel", { channel_id });
+    for (const [client, host, id] of [
+      [b, undefined, b.id],
+      [b, session, worker.id],
+    ] as const) {
+      expect(
+        (await client.call("send", { channel_id, content: "Joined" }, host))
+          .sender_id,
+      ).toBe(id);
+    }
+    expect(
+      (
+        await a.call("send", {
+          channel_id,
+          content: "Reviewing",
+          conversation_id: reviewer.conversation_id,
+        })
+      ).sender_id,
+    ).toBe(reviewer.id);
+    expect(
+      (await first("participants", { q: "Builder" })).items,
+    ).toContainEqual(expect.objectContaining({ id: worker.id }));
+    const route = { conversation_id: worker.conversation_id };
+    const mentions = await b.monitor(
+      "message.mentioned",
+      route,
+      worker.id,
+      session,
+    );
+    const assignments = await b.monitor(
+      "task.assigned",
+      route,
+      worker.id,
+      session,
+    );
+    const request = await first("send", {
+      channel_id,
+      content: "Please check",
+      mentions: [worker.id],
+    });
+    expect(await mentions.receive()).toMatchObject({
+      message_id: request.id,
+      sender_id: a.id,
+      channel_id,
+    });
+    expect((await b.call("inbox", {}, session)).items).toContainEqual(
+      expect.objectContaining({ id: request.id, sender_id: a.id }),
+    );
+    const task = await second("create_task", {
+      channel_id,
+      project_id,
+      title: "Check release",
+      status: "ready",
+      assignee_id: worker.id,
+    });
+    expect(task.creator_id).toBe(a.id);
+    expect((await assignments.receive()).task_id).toBe(task.id);
+    const claim = await b.call("claim_task", { id: task.id }, session);
+    await b.call(
+      "execution",
+      { execution_id: claim.execution_id, action: "submit", result: "Checked" },
+      session,
+    );
+    const later = fresh();
+    expect(
+      (await later("history", { thread_id: msg.id })).items.map(
+        (m: Args) => m.id,
+      ),
+    ).toEqual(expect.arrayContaining([msg.id, reply.id]));
+    expect(await later("task", { id: task.id })).toMatchObject({
+      creator_id: a.id,
+      assignee_id: worker.id,
+      status: "completed",
+    });
+    const hidden = await admin("create_channel", {
+      name: "Private",
+      private: true,
+    });
+    expect(
+      (await later("channels")).items.map((c: Args) => c.id),
+    ).not.toContain(hidden.id);
+    await admin("control", { action: "revoke", participant_id: reviewer.id });
+    for (const extra of [
+      { channel_id: hidden.id },
+      { sender_id: b.id },
+      route,
+      { conversation_id: randomUUID() },
+      { conversation_id: reviewer.conversation_id },
+    ]) {
+      const denied = await a.wire("tools/call", {
+        name: "send",
+        arguments: { channel_id, content: "Denied", ...extra },
+      });
+      expect(denied.result?.isError || denied.error?.code < 0).toBe(true);
+    }
+    await a.revoke();
+    expect((await a.authorized()).status).toBe(401);
+  } finally {
+    await f.dispose();
+  }
+}, 60000);

@@ -154,17 +154,14 @@ async function authenticated(file) {
       (t) => t.name === "me" && t.inputSchema.properties?.conversation_id,
     );
     const account = await client.callTool({ name: "me", arguments: {} });
-    if (shared) {
-      // Deliberately omit a session. Do not register or inspect a private chat.
-      assert.ok(account.isError);
-    } else {
-      assert.ok(
-        !account.isError &&
-          account.structuredContent?.id === profile.structuredContent.id,
-      );
-    }
+    // No session or route selects the original account, even with enrollment enabled.
+    assert.ok(
+      !account.isError &&
+        account.structuredContent?.id === profile.structuredContent.id,
+    );
+    assert.ok(!("conversation_id" in account.structuredContent));
     const scopes = account.structuredContent?.scopes;
-    if (!shared) assert.ok(Array.isArray(scopes) && scopes.includes("read"));
+    assert.ok(Array.isArray(scopes) && scopes.includes("read"));
     // The SDK normalizes unknown capabilities. Inspect the wire extension too.
     const handshake = await (await rpc(token, "initialize", hello)).json();
     assert.ok(handshake.result?.capabilities?.events);
@@ -178,7 +175,7 @@ async function authenticated(file) {
         ),
       );
       console.log(
-        "Shared connection requires a conversation for participation.",
+        "Shared account verified. Native monitoring requires an agent route.",
       );
     } else if (!scopes.includes("write")) assert.equal(events.length, 0);
     else {
