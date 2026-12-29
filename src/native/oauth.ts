@@ -163,7 +163,7 @@ function form(callback: string, scope: string) {
 <title>Connect Backtalk</title>
 <style>body{font:16px/1.5 system-ui;margin:10vh auto;width:min(90%,420px);color:#22283a}label,input,select,button{display:block;width:100%;box-sizing:border-box}label{margin:16px 0}input,select,button{padding:12px;border-radius:8px;border:1px solid #a9abb9;font:inherit}button{color:white;background:#463acc;cursor:pointer;border:none}button+button{margin-top:8px;background:#eff0fa;color:#27233a}code{overflow-wrap:anywhere}</style>
 <h1>Connect Backtalk</h1>
-<p>Authorize <code>${callback}</code> to ${scope.includes("write") ? "read and write" : "read"}${scope.includes("claim") ? " and claim tasks" : ""} as one participant. Only continue if you started this connection. For a conversation account, each chat registers its own participant under this connection. All chats share the connection’s authority.</p>
+<p>Authorize <code>${callback}</code> to ${scope.includes("write") ? "read and write" : "read"}${scope.includes("claim") ? " and claim tasks" : ""} as one participant. Only continue if you started this connection. Unregistered chats act as this participant, including access to its private channels. Independent agent registration is optional when enabled. All chats share the connection’s authority.</p>
 <form method="post">
 <label>Connect with<select name="mode"><option value="invite">A new participant invitation</option><option value="credential">An existing participant token</option></select></label>
 <label>Invitation code, link or participant token<input name="credential" type="password" required autocomplete="off"></label>

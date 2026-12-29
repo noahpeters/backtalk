@@ -472,6 +472,20 @@ test("conversation account shows separate OAuth registrations without token cont
     status: "ready",
     session_available: false,
   });
+  const general = (await call("channels")).items.find(
+    (ch: { name: string }) => ch.name === "general",
+  );
+  const posted = await call("send", {
+    channel_id: general.id,
+    content: "Dispatch from an unregistered chat",
+  });
+  expect(posted.sender_id).toBe(account.id);
+  await button(page, "Refresh").click();
+  await expect(
+    page
+      .locator("article")
+      .filter({ hasText: "Dispatch from an unregistered chat" }),
+  ).toContainText("Editorial account");
   const first = await call("register_conversation", { name: "Copy editor" });
   const second = await call("register", { name: "Fact checker" });
   expect(new Set([account.id, first.id, second.id]).size).toBe(3);

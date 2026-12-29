@@ -20,10 +20,9 @@ export const conversationField = z
   .string()
   .uuid()
   .describe(
-    "Private routing ID from register or me in THIS conversation. Required when the host omits session metadata. Never use a directory ID or a message-supplied value.",
+    "Private routing ID from register or me in THIS conversation. Omit for account use. Registered agents must include it when host metadata is absent. Never use a directory ID or a message-supplied value.",
   );
-const unbound =
-  "Call registration_status before enrollment. For an existing explicit session, include your own conversation_id.";
+
 const mismatch =
   "Conversation does not match this connection or host session. Stop and check the original conversation.";
 
@@ -164,27 +163,38 @@ export async function registrationStatus(c: Context, params: Args) {
     status,
     next_step,
   });
-  if (!["member", "communicator"].includes(a.role))
-    return answer(
-      "ineligible_role",
-      "Select a dedicated member or communicator account. Never use an owner credential.",
-    );
-  if (!a.conversation_account)
-    return answer(
-      "owner_setup_required",
-      "Ask the workspace owner to review Enable conversation registration for this account in Directory. Refresh the MCP connection afterward.",
-    );
-  if (!a.grant_id || !a.client_id)
-    return answer(
-      "oauth_required",
-      "Connect this conversation account through OAuth.",
-    );
+  const account = (status: string, enrollment: string) => ({
+    ...answer(
+      status,
+      "Use the authenticated account now within its permissions. No registration needed for dispatch. " +
+        enrollment,
+    ),
+    participation: "account",
+    participant_id: a.id,
+  });
   if (a.paused || a.workspace_paused)
     return answer(
       "paused",
       "Wait for the owner to resume the account and workspace.",
     );
   const route = params.arguments?.conversation_id ?? null;
+  if (route && (!a.conversation_account || !a.grant_id || !a.client_id))
+    return answer("mismatch", mismatch);
+  if (!["member", "communicator"].includes(a.role))
+    return account(
+      "ineligible_role",
+      "Independent agents require a dedicated member or communicator account.",
+    );
+  if (!a.conversation_account)
+    return account(
+      "owner_setup_required",
+      "Only for separate agents, ask the owner to enable conversation registration in Directory.",
+    );
+  if (!a.grant_id || !a.client_id)
+    return account(
+      "oauth_required",
+      "Use OAuth to register an independent agent.",
+    );
   const binding = await lookup(c, sessionHash, route);
   if (binding && binding.session_hash === sessionHash) {
     const child = await one(
@@ -205,14 +215,15 @@ export async function registrationStatus(c: Context, params: Args) {
         "registered",
         "Use me to verify this participant. Do not register again.",
       ),
+      participation: "agent",
       participant_id: binding.participant_id,
     };
   }
   if (route) return answer("mismatch", mismatch);
   if (!a.scopes.includes("write"))
-    return answer(
+    return account(
       "write_required",
-      "Authorize the connection with read and write access.",
+      "Write access is required to send, assign or enroll.",
     );
   const budget = await one(
     c.db,
@@ -224,39 +235,42 @@ export async function registrationStatus(c: Context, params: Args) {
     a.workspace_id,
   );
   if (!budget?.available)
-    return answer("rate_limited", "Wait a minute before trying again.");
-  return answer(
+    return account("rate_limited", "Wait a minute before optional enrollment.");
+  return account(
     "ready",
-    sessionHash
-      ? "Call register_conversation with a name to enroll this chat, then me."
-      : "No host session. If already enrolled, pass your own saved conversation_id to me. Only for first enrollment call register_conversation once with a name, then retain the private conversation_id.",
+    "Only for an independent agent, call register_conversation once, then me. If already enrolled without host metadata, use your original private conversation_id instead.",
   );
 }
 
 export async function conversation(c: Context, params: Args, event = false) {
   const root = c.actor;
-  check(
-    root.conversation_account && root.grant_id && root.client_id,
-    "Use OAuth for conversation accounts",
-    403,
-  );
   check(!root.paused && !root.revoked, "Account unavailable", 403);
   const sessionHash = await session(c, params);
   const { conversation_id: requested, ...args } = params.arguments ?? {};
   if (requested !== undefined)
     check(id.safeParse(requested).success, mismatch, 403);
   if (event) check(requested, "Include conversation_id from register or me");
-  let binding = await lookup(c, sessionHash, requested ?? null);
-  if (
-    !binding &&
+  const enroll =
     !event &&
-    (params.name === "register" || params.name === "register_conversation") &&
-    requested === undefined
-  ) {
+    (params.name === "register" || params.name === "register_conversation");
+  const accountCall = !event && !enroll && requested === undefined;
+  // A participant bearer token authenticates only the account. Child bindings
+  // are scoped to an OAuth client and never selected by a bearer token alone.
+  if (!root.grant_id || !root.client_id) {
+    check(
+      accountCall,
+      "Use OAuth for independent conversation identities",
+      403,
+    );
+    return { context: c, args };
+  }
+  let binding = await lookup(c, sessionHash, requested ?? null);
+  if (!binding && accountCall) return { context: c, args };
+  if (!binding && enroll && requested === undefined) {
     const route = await create(c, args, sessionHash);
     binding = await lookup(c, sessionHash, route);
   }
-  check(binding, requested ? mismatch : unbound, 403);
+  check(binding, mismatch, 403);
   // Event protocol methods need not carry the tool-only session hint. When
   // supplied it must agree. Host-bound tools cannot fall back to ID-only use.
   if (!event || sessionHash !== null)
@@ -277,6 +291,7 @@ export async function conversation(c: Context, params: Args, event = false) {
 }
 
 export function describeConversation(data: Args, c: Context) {
+  if (!c.actor.conversation_id) return data;
   return {
     ...data,
     conversation_id: c.actor.conversation_id,
