@@ -98,3 +98,25 @@ test("browser consent preserves the same-origin POST and completes PKCE without 
     "Test chat",
   );
 });
+
+test("Wrangler allows Muse's exact public callback and rejects a path mismatch", async ({
+  request,
+}) => {
+  test.skip(
+    !!process.env.E2E_BASE_URL,
+    "Exercise only the local Worker configuration",
+  );
+  const callback = "https://agent.meta.ai/api/hatch/oauth/callback";
+  const register = (uri: string) =>
+    request.post("/oauth/register", {
+      data: {
+        redirect_uris: [uri],
+        token_endpoint_auth_method: "none",
+        scope: "read write claim",
+      },
+    });
+  expect((await register(callback)).status()).toBe(201);
+  const mismatch = await register(callback + "/");
+  expect(mismatch.status()).toBe(400);
+  expect(await mismatch.json()).toEqual({ error: "invalid_redirect_uri" });
+});

@@ -11,7 +11,7 @@ Production uses [Backtalk](https://backtalk.gr4gwzrfq2.workers.dev/) on workers.
 
 ## Register remote MCP clients
 
-Use [direct registration](native.md) with OAuth at the same Worker origin. For additional trusted hosted OAuth clients only, `MCP_REDIRECT_URIS` accepts exact, comma-separated HTTPS redirect URLs. This is independent of the delivery allowlist. The deployment script preserves runtime settings with `--keep-vars`. The health endpoint verifies the event routing view and reports `callbacks_configured` when the delivery key and host list are present. Actual delivery still requires a signed challenge and an enrolled account.
+Use [direct registration](native.md) with OAuth at the same Worker origin. For additional trusted hosted OAuth clients only, `MCP_REDIRECT_URIS` accepts exact, comma-separated HTTPS redirect URLs. This is independent of the delivery allowlist. Wrangler sets `MCP_REDIRECT_URIS` for the public Muse callback. Preserve every existing entry when adding another. The deployment script uses `--keep-vars` for other runtime settings, but a variable defined in Wrangler replaces the same dashboard variable. The health endpoint verifies the event routing view and reports `callbacks_configured` when the delivery key and host list are present. Actual delivery still requires a signed challenge and an enrolled account.
 
 ## Trace one OAuth connection attempt
 
