@@ -54,8 +54,12 @@ export async function pushAction(c: Context, action: string, a: Args) {
   );
   check(new URL(c.request.url).protocol === "https:", "HTTPS required", 403);
   if (action === "push_settings") {
-    const { channel_id, thread_id } = z
-      .strictObject({ channel_id: id.optional(), thread_id: id.optional() })
+    const { channel_id, thread_id, test_id } = z
+      .strictObject({
+        channel_id: id.optional(),
+        thread_id: id.optional(),
+        test_id: link.optional(),
+      })
       .parse(a);
     if (channel_id) await member(c, channel_id);
     if (thread_id)
@@ -76,6 +80,15 @@ export async function pushAction(c: Context, action: string, a: Args) {
       channel_id ?? null,
     );
     return {
+      test: await one(
+        db,
+        `SELECT id,device_id,created_at,state,attempts,provider,http_status,reason,retry_at FROM push_tests
+ WHERE participant_id=? AND (? IS NULL OR id=?) AND created_at>=? ORDER BY created_at DESC LIMIT 1`,
+        p.id,
+        test_id ?? null,
+        test_id ?? null,
+        Date.now() - 7 * 86400000,
+      ),
       public_key: configured(env) ? env.VAPID_PUBLIC_KEY : null,
       muted: muted.map((r) => r.scope),
       following:
@@ -229,18 +242,19 @@ export async function pushAction(c: Context, action: string, a: Args) {
   const row = await one(
     db,
     `INSERT INTO push_jobs(id,device_id,created_at,due)
- SELECT lower(hex(randomblob(16))),id,?,? FROM push_devices WHERE id=? AND participant_id=?
+ SELECT lower(hex(randomblob(16))),id,?,? FROM push_devices WHERE id=? AND participant_id=? AND expires_at>?
  AND NOT EXISTS(SELECT 1 FROM push_jobs WHERE device_id=? AND message_id IS NULL AND created_at>?) RETURNING id`,
     now,
     now,
     device.id,
     p.id,
+    now,
     device.id,
     now - 30000,
   );
   check(row, "Device unavailable or recently tested", 409);
-  c.ctx.waitUntil(drainPush(env));
-  return { queued: true };
+  c.ctx.waitUntil(deliver(env, row.id));
+  return { queued: true, test_id: row.id };
 }
 
 export function queuePush(db: D1Database, message: string, now: number) {
@@ -250,6 +264,81 @@ export function queuePush(db: D1Database, message: string, now: number) {
  SELECT lower(hex(randomblob(16))),device_id,message_id,?,? FROM push_targets WHERE message_id=?`,
     )
     .bind(now, now + 3000, message);
+}
+
+async function verifySignature(authorization: string, publicKey: string) {
+  // Check the generated signature against the advertised key before sending.
+
+  const jwt = authorization.slice("vapid t=".length).split(",")[0];
+  const [header, claims, signature] = jwt.split(".");
+  const decode = (s: string) =>
+    Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
+      c.charCodeAt(0),
+    );
+  const key = await crypto.subtle.importKey(
+    "raw",
+    decode(publicKey),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"],
+  );
+  check(
+    await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      key,
+      decode(signature),
+      new TextEncoder().encode(header + "." + claims),
+    ),
+    "Invalid push signature",
+  );
+}
+async function providerReason(response: Response, provider: string) {
+  const status = response.status;
+  let reason = response.ok
+    ? null
+    : status >= 300 && status < 400
+      ? "redirect"
+      : status === 404 || status === 410
+        ? "expired"
+        : status === 401 || status === 403
+          ? "authorization"
+          : "provider";
+  if (provider === "Apple" && status >= 400) {
+    // Never persist arbitrary provider bodies, error text or endpoint URLs.
+    const reader = response.body?.getReader();
+    if (reader) {
+      try {
+        const { value } = await reader.read();
+        if (value && value.length <= 1024) {
+          const code = JSON.parse(new TextDecoder().decode(value))?.reason;
+          if (
+            [
+              "BadJwtToken",
+              "BadVapidPublicKey",
+              "BadAuthorizationHeader",
+              "BadTtl",
+              "BadTopic",
+              "PayloadTooLarge",
+              "BadWebPushRequest",
+              "VapidPkHashMismatch",
+              "TooManyRequests",
+              "Unregistered",
+              "BadDeviceToken",
+              "ExpiredProviderToken",
+              "InvalidProviderToken",
+            ].includes(code)
+          )
+            reason = code;
+        }
+      } catch {
+        /* retain the HTTP classification */
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+    }
+  } else await response.body?.cancel().catch(() => {});
+
+  return reason;
 }
 
 async function deliver(env: Env, id: string) {
@@ -263,6 +352,14 @@ async function deliver(env: Env, id: string) {
     now,
   );
   if (!job) return;
+  if (!job.message_id)
+    await run(
+      db,
+      "UPDATE push_tests SET state='attempted',attempts=?,retry_at=NULL,http_status=NULL,reason=NULL WHERE id=? AND attempts<?",
+      job.attempts,
+      id,
+      job.attempts,
+    );
   const device = await one(
     db,
     `SELECT d.* ${eligible} AND d.id=?2 AND (?3 IS NULL OR EXISTS(SELECT 1 FROM push_targets WHERE device_id=?2 AND message_id=?3))`,
@@ -270,9 +367,14 @@ async function deliver(env: Env, id: string) {
     job.device_id,
     job.message_id,
   );
-  let retry = false;
+  let retry = false,
+    state = "failed",
+    reason: string | null = "ineligible",
+    status: number | null = null,
+    provider: string | null = null;
   if (device) {
     try {
+      reason = "subscription";
       const sub = subscription.parse(
         await open(
           env,
@@ -280,6 +382,13 @@ async function deliver(env: Env, id: string) {
           device.sealed,
         ),
       );
+      provider =
+        new URL(sub.endpoint).hostname === "web.push.apple.com"
+          ? "Apple"
+          : new URL(sub.endpoint).hostname === "fcm.googleapis.com"
+            ? "Google"
+            : "Mozilla";
+      reason = "payload";
       const payload = await buildPushPayload(
         {
           data: { id, test: !job.message_id },
@@ -292,36 +401,53 @@ async function deliver(env: Env, id: string) {
           subject: env.VAPID_SUBJECT!,
         },
       );
+      reason = "vapid";
+      await verifySignature(
+        payload.headers.authorization,
+        env.VAPID_PUBLIC_KEY!,
+      );
+      reason = "network";
       const response = await fetch(sub.endpoint, {
         ...payload,
-        redirect: "error",
+        // workerd rejects "error" at the pinned compatibility date.
+        // Never follow a redirect carrying an encrypted payload and VAPID token.
+        redirect: "manual",
         signal: AbortSignal.timeout(10000),
       });
-      await response.body?.cancel().catch(() => {});
-      if ([404, 410].includes(response.status))
-        await run(
-          db,
-          "DELETE FROM push_devices WHERE id=? AND sealed=?",
-          device.id,
-          device.sealed,
-        );
-      retry =
-        response.status === 408 ||
-        response.status === 429 ||
-        response.status >= 500;
+      status = response.status;
+      state = response.ok ? "accepted" : "rejected";
+      reason = await providerReason(response, provider);
+      retry = status === 408 || status === 429 || status >= 500;
     } catch {
       retry = true;
     }
   }
-  await run(
-    db,
-    "UPDATE push_jobs SET due=? WHERE id=? AND attempts=?",
+  const due =
     retry && job.attempts < 5
       ? Date.now() + 60000 * 2 ** (job.attempts - 1)
-      : null,
-    id,
-    job.attempts,
-  );
+      : null;
+  const writes = [
+    db
+      .prepare("UPDATE push_jobs SET due=? WHERE id=? AND attempts=?")
+      .bind(due, id, job.attempts),
+  ];
+  if (!job.message_id)
+    writes.push(
+      db
+        .prepare(
+          "UPDATE push_tests SET state=?,http_status=?,provider=?,reason=?,retry_at=? WHERE id=? AND attempts=? AND state='attempted'",
+        )
+        .bind(state, status, provider, reason, due, id, job.attempts),
+    );
+  if (device && (status === 404 || status === 410))
+    writes.push(
+      db
+        .prepare(
+          "DELETE FROM push_devices WHERE id=? AND sealed=? AND EXISTS(SELECT 1 FROM push_jobs WHERE id=? AND attempts=?)",
+        )
+        .bind(device.id, device.sealed, id, job.attempts),
+    );
+  await db.batch(writes);
 }
 
 export async function drainPush(env: Env, message?: string) {
@@ -329,6 +455,11 @@ export async function drainPush(env: Env, message?: string) {
   const db = env.DB;
   if (message) await new Promise((resolve) => setTimeout(resolve, 3000));
   else {
+    await run(
+      db,
+      "DELETE FROM push_tests WHERE created_at<?",
+      Date.now() - 7 * 86400000,
+    );
     await run(
       db,
       "DELETE FROM push_jobs WHERE created_at<?",

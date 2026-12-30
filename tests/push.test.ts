@@ -1,5 +1,7 @@
 import { beforeAll, afterAll, it, expect, vi } from "vitest";
 import { createECDH, randomBytes } from "node:crypto";
+import { Miniflare } from "miniflare";
+import { readFileSync } from "node:fs";
 import { fixture } from "./util";
 import { bootstrap, enroll, execute, authenticate } from "../src/core";
 import { drainPush } from "../src/delivery/push";
@@ -156,7 +158,7 @@ it("encrypts VAPID pushes, retries transient errors and leases each attempt once
   expect((await job(m))?.attempts).toBe(1);
   expect(post).toHaveBeenCalledOnce();
   const payload = post.mock.calls[0][1]!;
-  expect(payload.redirect).toBe("error");
+  expect(payload.redirect).toBe("manual");
   expect(new Headers(payload.headers).get("authorization")).toMatch(
     /^vapid t=/,
   );
@@ -168,6 +170,62 @@ it("encrypts VAPID pushes, retries transient errors and leases each attempt once
   expect(post).toHaveBeenCalledTimes(2);
   expect((await job(m))?.due).toBeNull();
 });
+it("constructs the encrypted POST inside workerd at the deployed compatibility date", async () => {
+  const cfg = JSON.parse(readFileSync("wrangler.jsonc", "utf8"));
+  // Replay the exact options locally. Never contact a real push service.
+  const mf = new Miniflare({
+    cf: false,
+    telemetry: { enabled: false },
+    workers: [
+      {
+        config: {
+          name: "push-probe",
+          compatibilityDate: cfg.compatibility_date,
+          compatibilityFlags: cfg.compatibility_flags,
+          manifest: {
+            mainModule: "probe.mjs",
+            modulesRoot: process.cwd(),
+            modules: {
+              "probe.mjs": {
+                type: "esm",
+                contents: `
+ export default {async fetch(request){
+ const options=await request.json();
+ const post=new Request("https://example.test/test",{...options,body:Uint8Array.from(options.body),signal:AbortSignal.timeout(10000)});
+ return Response.json([post.method,post.redirect,post.headers.get("content-encoding"),(await post.arrayBuffer()).byteLength]);
+ }}`,
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+  try {
+    post.mockClear();
+    const d = await api(human, "push_subscribe", register);
+    const { test_id } = await api(human, "push_test", d);
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await api(human, "push_settings", { test_id })).test.state,
+        ).toBe("accepted"),
+      { timeout: 5000 },
+    );
+    const init = post.mock.calls[0][1]!;
+    const res = await mf.dispatchFetch("https://example.test/", {
+      method: "POST",
+      body: JSON.stringify({
+        ...init,
+        body: Array.from(init.body as Uint8Array),
+      }),
+    });
+    expect(await res.json()).toEqual(["POST", "manual", "aes128gcm", 4096]);
+  } finally {
+    await mf.dispose();
+  }
+}, 15000);
+
 it("links real assignments and cancels delivery after lost membership", async () => {
   const task = await api(owner, "create_task", {
     channel_id,
@@ -215,6 +273,107 @@ it("handles direct messages, provider expiration and revocation", async () => {
 it("queues only the owner's test and rate limits repeats", async () => {
   const d = await api(human, "push_subscribe", register);
   await expect(api(other, "push_test", d)).rejects.toThrow("unavailable");
-  expect(await api(human, "push_test", d)).toEqual({ queued: true });
+  const { queued, test_id } = await api(human, "push_test", d);
+  expect(queued).toBe(true);
+  expect(test_id).toMatch(/^[a-f0-9]{32}$/);
+  expect((await api(other, "push_settings", { test_id })).test).toBeNull();
+  await vi.waitFor(
+    async () =>
+      expect(
+        (await api(human, "push_settings", { test_id })).test,
+      ).toMatchObject({
+        id: test_id,
+        device_id: d.id,
+        state: "accepted",
+        attempts: 1,
+        provider: "Apple",
+        http_status: 201,
+        retry_at: null,
+      }),
+    { timeout: 5000 },
+  );
   await expect(api(human, "push_test", d)).rejects.toThrow("recently tested");
 });
+
+async function testResult(response: Response) {
+  const d = await api(human, "push_subscribe", register);
+  await run(
+    f.db,
+    "UPDATE push_jobs SET created_at=created_at-31000 WHERE device_id=?",
+    d.id,
+  );
+  post.mockResolvedValueOnce(response);
+  const { test_id } = await api(human, "push_test", d);
+  return vi.waitFor(
+    async () => {
+      const { test } = await api(human, "push_settings", { test_id });
+      expect(test.state).toBe("rejected");
+      return test;
+    },
+    { timeout: 5000 },
+  );
+}
+it("records Apple errors without echoing sensitive data and never follows redirects", async () => {
+  const hidden = subscription.endpoint;
+  const result = await testResult(
+    Response.json({ reason: "BadJwtToken", detail: hidden }, { status: 403 }),
+  );
+  expect(result).toMatchObject({
+    provider: "Apple",
+    reason: "BadJwtToken",
+    http_status: 403,
+    retry_at: null,
+  });
+  expect(JSON.stringify(result)).not.toContain(hidden);
+  const untrusted = await testResult(
+    Response.json({ reason: hidden }, { status: 400 }),
+  );
+  expect(untrusted.reason).toBe("provider");
+  post.mockClear();
+  const blocked = await testResult(
+    new Response(null, { status: 307, headers: { Location: hidden } }),
+  );
+  expect(blocked.reason).toBe("redirect");
+  expect(post).toHaveBeenCalledOnce();
+  expect(post.mock.calls[0][1]?.redirect).toBe("manual");
+}, 20000);
+it("tracks transient retries and keeps a sanitized terminal result after invalidation", async () => {
+  const transient = await testResult(new Response(null, { status: 503 }));
+  expect(transient.retry_at).toBeGreaterThan(Date.now());
+  await flush();
+  expect(
+    (await api(human, "push_settings", { test_id: transient.id })).test,
+  ).toMatchObject({
+    attempts: 2,
+    state: "accepted",
+    http_status: 201,
+    retry_at: null,
+    reason: null,
+  });
+  const gone = await testResult(new Response(null, { status: 410 }));
+  expect(gone.reason).toBe("expired");
+  expect((await api(human, "push_settings")).devices).toHaveLength(0);
+}, 15000);
+it("never sends with a mismatched VAPID signing key", async () => {
+  const d = await api(human, "push_subscribe", register);
+  const old = f.env.VAPID_PUBLIC_KEY;
+  post.mockClear();
+  try {
+    f.env.VAPID_PUBLIC_KEY = createECDH("prime256v1")
+      .generateKeys()
+      .toString("base64url");
+    const { test_id } = await api(human, "push_test", d);
+    await vi.waitFor(
+      async () => {
+        const { test } = await api(human, "push_settings", { test_id });
+        expect(test.state).toBe("failed");
+        expect(["vapid", "payload"]).toContain(test.reason);
+      },
+      { timeout: 5000 },
+    );
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    f.env.VAPID_PUBLIC_KEY = old;
+    await api(human, "push_revoke", d);
+  }
+}, 10000);

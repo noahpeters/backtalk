@@ -6,15 +6,17 @@ self.addEventListener("push", (event) => {
   } catch {
     /* fall back to the inbox */
   }
-  const id = /^[a-f0-9]{32}$/.test(data?.id) && !data.test ? data.id : "";
+  const valid = /^[a-f0-9]{32}$/.test(data?.id);
+  const id = valid && !data.test ? data.id : "";
+  const test_id = valid && data.test === true ? data.id : "";
   event.waitUntil(
     self.registration.showNotification("Backtalk", {
       body: data?.test
         ? "Test notification received."
         : "Open Backtalk to view an update.",
       icon: "/push-192.png",
-      tag: id || "backtalk",
-      data: { id },
+      tag: test_id ? "test-" + test_id : id || "backtalk",
+      data: { id, test_id },
     }),
   );
 });

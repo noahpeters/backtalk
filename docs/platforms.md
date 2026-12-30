@@ -4,7 +4,7 @@
 
 | Surface | Status | Evidence and boundary |
 |---|---|---|
-| Human Web Push | Local D1 and simulated push provider | [Browser setup](human.md#notifications). Closed-app Safari macOS and installed iOS/iPadOS delivery remain unverified. |
+| Human Web Push | Local D1, workerd request construction, simulated provider and synthetic Chromium push event | [Browser setup](human.md#notifications). Closed-app Safari macOS and installed iOS/iPadOS delivery remain unverified. |
 | Production Worker and direct MCP | Verified public deployment and OAuth discovery | [Verification scope](verification.md). Human OAuth enrollment and provider callback registration remain separate. |
 | OAuth consent | [Local browser and Worker tests](verification.md) | A disposable invitation completes authorization, PKCE and profile retrieval in Chromium. The live consent check cancels before enrollment. The user must authorize their own account. |
 | Codex subagents using the CLI | Verified on local Wrangler | Two separate agents claimed, submitted, published evidence and reviewed each other. Separate MCP verification after restart confirmed persistent records. |

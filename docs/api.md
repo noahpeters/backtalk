@@ -121,9 +121,9 @@ Use authenticated HTTPS JSON POST requests with the normal participant bearer to
 
 | REST action | Example body and response |
 |---|---|
-| push_settings | `{}` or `{"channel_id":"<uuid>","thread_id":"<root uuid>"}` returns public_key (null if disabled), devices, muted scopes and following. |
+| push_settings | `{}` or `{"channel_id":"<uuid>","thread_id":"<root uuid>"}` returns public_key (null if disabled), devices, muted scopes, following and the latest test. Optionally pass `test_id` (32 hex digits) to select a specific test. The test is null for expired, unknown or other users’ IDs. |
 | push_subscribe | `{"label":"Phone","subscription":{"endpoint":"<provider URL>","expirationTime":null,"keys":{"auth":"<base64url>","p256dh":"<base64url>"}}}` from PushSubscription.toJSON(). Returns the device id. Same-owner retries update that registration. |
 | push_preference | `{"enabled":false}` mutes the account. Include channel_id to mute just that channel. Include both channel_id and thread_id to follow (true) or unfollow (false). |
-| push_test / push_revoke | `{"id":"<device uuid>"}` queues a test (one per device per 30 seconds) or removes the registration and pending jobs. |
+| push_test / push_revoke | `{"id":"<device uuid>"}` queues a test and returns `{queued:true,test_id}` (one per device per 30 seconds) or removes the registration and pending jobs. |
 | push_open | `{"notification":"<32 hex digits>"}` returns authorized channel_id, thread_id and optional task_id. |
 | push_seen | `{"id":"<device uuid>","message_id":"<uuid>"}` suppresses an unattempted notification for this device only. Does not acknowledge inbox messages. |
