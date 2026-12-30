@@ -773,4 +773,7 @@ test("test outcomes distinguish provider acceptance from receipt on a narrow scr
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
+  // Stop background history polling before waiting for in-flight proxy calls.
+  await page.goto("about:blank");
+  await page.unrouteAll({ behavior: "wait" });
 });
