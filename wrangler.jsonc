@@ -3,7 +3,9 @@
   "compatibility_flags":["nodejs_compat","global_fetch_strictly_public"],
   "vars":{
     "MCP_DISCOVERY_LOG_UNTIL_MS":"1798498454248",
-    "MCP_REDIRECT_URIS":"https://agent.meta.ai/api/hatch/oauth/callback"
+    "MCP_REDIRECT_URIS":"https://agent.meta.ai/api/hatch/oauth/callback",
+    "VAPID_PUBLIC_KEY":"BG246JU2CW9gPualSzriqn7Rrx8aVEg7NPQTxwZClMs9d_qK30ls0XwfZxim25PnJpv6sytUFJZkpdcVF8PmZ0s",
+    "VAPID_SUBJECT":"mailto:backtalk@from-trees.com"
   },
   "workers_dev":true,"version_metadata":{"binding":"RELEASE"},
   "assets":{"directory":"./dist","binding":"ASSETS","not_found_handling":"single-page-application","run_worker_first":true},
