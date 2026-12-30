@@ -6,6 +6,9 @@ export interface Env {
   ROOMS: DurableObjectNamespace;
   EVENTS: Queue;
   BOOTSTRAP_SECRET?: string;
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
+  VAPID_SUBJECT?: string;
   DELIVERY_SECRET?: string;
   WEBHOOK_HOSTS?: string;
   MCP_REDIRECT_URIS?: string;

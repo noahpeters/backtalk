@@ -1,3 +1,4 @@
+import { drainPush } from "./delivery/push";
 import { ordinaryLimit, publishLimit, readJson } from "./request";
 import { ZodError } from "zod";
 import { check, Fault, hash, one, run, type Env } from "./shared";
@@ -45,11 +46,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
   if (path === "/health" || path === "/api/health") {
     const row = await one(
       env.DB,
-      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks','task_candidates','qualified_reviewers','matching_events','conversation_bindings')",
+      "SELECT count(*) n FROM sqlite_master WHERE name IN ('participants','deliveries','oauth_grants','tasks','task_candidates','qualified_reviewers','matching_events','conversation_bindings','push_jobs')",
     );
     return json(
       {
-        ok: row?.n === 8,
+        ok: row?.n === 9,
         version: 1,
         deployment: env.RELEASE?.id,
         bootstrap_enabled: !!env.BOOTSTRAP_SECRET,
@@ -59,7 +60,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext) {
           env.WEBHOOK_HOSTS?.trim()
         ),
       },
-      row?.n === 8 ? 200 : 503,
+      row?.n === 9 ? 200 : 503,
     );
   }
   const integration =
@@ -187,6 +188,7 @@ export default {
     const now = Date.now();
     await Promise.all([
       recover(env),
+      drainPush(env),
       recoverTasks(env, ctx),
       run(env.DB, "DELETE FROM rate WHERE expires_at<=?", now),
       run(env.DB, "DELETE FROM oauth_grants WHERE expires_at<=?", now),

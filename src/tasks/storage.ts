@@ -329,7 +329,24 @@ export async function save(c: Context, t: Args, event: Event) {
         now,
         json(t),
       );
-    return [...checks, update, history, ...(event.extra ?? [])];
+    const link = msg
+      ? [
+          db
+            .prepare(
+              `INSERT INTO push_tasks
+      SELECT ?,?,CASE WHEN ? IS NOT (SELECT json_extract(snapshot,'$.assignee_id') FROM task_history WHERE task_id=? AND revision=?) THEN ? END`,
+            )
+            .bind(
+              msg.id,
+              t.id,
+              t.assignee_id ?? null,
+              t.id,
+              prior,
+              t.assignee_id ?? null,
+            ),
+        ]
+      : [];
+    return [...checks, update, history, ...link, ...(event.extra ?? [])];
   };
   try {
     if (event.silent) await db.batch(statements());

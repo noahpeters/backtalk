@@ -16,6 +16,7 @@
     "demo": "node scripts/demo.mjs"
   },
   "dependencies": {
+    "@block65/webcrypto-web-push": "^2.0.0",
     "@fontsource-variable/inter": "^6.0.1",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "lucide-react": "^1.96.0",

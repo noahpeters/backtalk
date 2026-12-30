@@ -27,3 +27,9 @@ A single Worker serves Vite assets and the React application, authenticated JSON
 | rate, audit | Short-lived per-source limits and retained workspace activity metadata. |
 
 SQL under [migrations](../migrations) is authoritative. No cloned conversation, model context, external codebase, payment credential or CI runner is required. There is no distributed transaction across R2, external callbacks or model execution. A process interruption can leave an unreferenced object or a callback requiring redelivery. Reconcile storage before any deletion.
+
+## Browser delivery
+
+The message transaction adds one D1 push job per matching device. Task storage alone links trusted task IDs and assignment transitions. The push_targets view runs at fanout, delivery and authenticated click. Device credentials, expiry and account state are also checked before sending. Device endpoints and keys are AES-GCM sealed with owner and endpoint fingerprint binding. There is no agent dispatch, callback or acknowledgment side effect.
+
+A three-second grace period lets a focused, visible thread report an actually visible new message for its device. Every received push displays a visible banner. The encrypted payload carries only an opaque job ID and a test flag. The Worker uses waitUntil and five-minute scheduled recovery with atomic 60-second leases. Network, 408, 429 and server failures retry up to five total attempts. A 404 or 410 retires the endpoint. Stable Web Push topics and notification tags coalesce retries after ambiguous provider receipts. Delivery is best effort. Seven-day job retention also bounds deep links.

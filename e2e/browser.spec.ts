@@ -606,3 +606,21 @@ for (const width of [1280, 390])
       );
     },
   );
+
+test("notifications guide on desktop and narrow screens without prompting over HTTP", async ({
+  page,
+}) => {
+  await workspace(page);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    if (width === 390) await button(page, "Open sidebar").click();
+    await button(page, "Notifications").click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("Notifications require HTTPS");
+    await expect(button(page, "Enable on this device")).toHaveCount(0);
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await button(page, "Close").click();
+  }
+});

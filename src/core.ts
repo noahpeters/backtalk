@@ -1,3 +1,4 @@
+import { pushAction } from "./delivery/push";
 import { check, run, type Args, type Context } from "./shared";
 import { access } from "./access";
 import { messaging } from "./messages";
@@ -9,6 +10,8 @@ export { actorByHash, authenticate, bootstrap, enroll } from "./access";
 const admin = ["invite", "policy", "audit", "control", "rotate"];
 export const reads = [
   "me",
+  "push_settings",
+  "push_open",
   "workspaces",
   "participants",
   "teams",
@@ -50,7 +53,7 @@ export async function execute(
     );
     if (
       !admin.includes(action) &&
-      !["unsubscribe", "update_profile"].includes(action)
+      !["unsubscribe", "update_profile", "push_revoke"].includes(action)
     )
       check(!p.paused && !p.workspace_paused, "Communication paused", 409);
   }
@@ -62,7 +65,9 @@ export async function execute(
       p.id,
     );
   let result;
-  if (taskActions.includes(action)) result = await taskAction(c, action, a);
+  if (action.startsWith("push_")) result = await pushAction(c, action, a);
+  else if (taskActions.includes(action))
+    result = await taskAction(c, action, a);
   else if (
     ["send", "direct", "history", "inbox", "ack", "react"].includes(action)
   )

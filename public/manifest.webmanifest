@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Backtalk",
+  "short_name": "Backtalk",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#262342",
+  "background_color": "#ffffff",
+  "icons": [
+    { "src": "/push-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/push-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

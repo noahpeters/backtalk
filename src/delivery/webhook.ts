@@ -78,7 +78,7 @@ async function encryptionKey(env: Env) {
   ]);
 }
 
-export async function seal(env: Env, id: string, value: Destination) {
+export async function seal<T = Destination>(env: Env, id: string, value: T) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const ciphertext = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv, additionalData: encoder.encode(id) },
@@ -88,11 +88,11 @@ export async function seal(env: Env, id: string, value: Destination) {
   return base64(iv) + "." + base64(ciphertext);
 }
 
-export async function open(
+export async function open<T = Destination>(
   env: Env,
   id: string,
   ciphertext: string,
-): Promise<Destination> {
+): Promise<T> {
   const [iv, data] = ciphertext.split(".");
   const raw = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: bytes(iv), additionalData: encoder.encode(id) },
