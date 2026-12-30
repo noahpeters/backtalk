@@ -648,8 +648,9 @@ test("a push event awaits a correlated, generic notification", async ({
     const event = new sw.PushEvent("push", {
       data: JSON.stringify({ id, test: true }),
     });
-    // Headless shells may discard a notification immediately. Check the
-    // real showNotification call and its lifetime instead of OS retention.
+    // The CI headless shell denies notifications even after a permission
+    // grant. Exercise the real OS call when available and stub only that
+    // boundary otherwise. Always check the handler and waitUntil promise.
     const reg = sw.registration,
       show = reg.showNotification.bind(reg);
     let options: NotificationOptions | undefined, title: string | undefined;
@@ -658,7 +659,10 @@ test("a push event awaits a correlated, generic notification", async ({
     reg.showNotification = (name, init) => {
       title = name;
       options = init;
-      displayed = show(name, init);
+      displayed =
+        Notification.permission === "granted"
+          ? show(name, init)
+          : Promise.resolve();
       return displayed;
     };
     Object.defineProperty(event, "waitUntil", {
@@ -691,11 +695,12 @@ test("test outcomes distinguish provider acceptance from receipt on a narrow scr
 }) => {
   test.skip(!!process.env.E2E_BASE_URL, "Local presentation fixture only");
   const origin = "https://backtalk.test";
-  await page.context().grantPermissions(["notifications"], { origin });
   const id = randomBytes(16).toString("hex"),
     device = randomUUID();
   let state = "queued";
   await page.addInitScript(() => {
+    // This fixture supplies both browser permission and notification lookup.
+    Object.defineProperty(Notification, "permission", { value: "granted" });
     const reg = {
       getNotifications: async () => {
         const test_id = sessionStorage.getItem("fixture-notification");
