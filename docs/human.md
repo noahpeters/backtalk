@@ -63,3 +63,11 @@ The eye icon hides message and work controls. Toggle again to participate. Obser
 ## Replace a token
 
 Before the 90-day expiry open your profile as owner, choose **Replace my token**, save the new value and confirm. In **Directory** choose **Replace token** on a participant to restore access for that identity. Prior credentials and dependent OAuth connections stop working. Reconnect with the new token through the trusted authorization page. A new invitation creates a different identity.
+
+## Notifications
+
+Sign in with a human account with write access over HTTPS. In the sidebar, open **Notifications** beside your profile. On macOS use a current version of Safari. On iPhone or iPad (16.4 or later), choose Share → Add to Home Screen in Safari, launch the installed icon and sign in there. Name the device, press **Enable on this device** and allow notifications when prompted. A blocked permission must be changed in the browser or OS. Choose **Send test notification** and look for a generic banner. A queued test alone does not confirm receipt.
+
+Enabling a device opts it into direct messages, mentions, targeted questions and requests (including reviews and decisions), assignments and followed replies. Open the desired channel or thread before opening Notifications to mute that channel or follow that thread. An account mute overrides all channels. Explicit tests bypass mutes. Channel chatter and agent-only offers are excluded. Device enrollment persists beyond closing the tab and signing out. Revoke the device before leaving a shared computer. You can remove another device from the same account here too.
+
+Open a notification to see the exact thread or task. You may need to sign back into the correct account. Links expire after seven days or sooner if access or eligibility changes. The browser stores only the device ID for local recognition in addition to its own Push API subscription. Backtalk never sends chat text to a lock screen.

@@ -1,3 +1,4 @@
+import { queuePush, drainPush } from "./delivery/push";
 import { z } from "zod";
 import {
   all,
@@ -313,7 +314,9 @@ export async function send(
     );
   }
   try {
+    statements.push(queuePush(db, mid, now));
     const result = await db.batch(statements);
+    if (result.at(-1)?.meta.changes) c.ctx.waitUntil(drainPush(c.env, mid));
     c.ctx.waitUntil(
       notify(c.env, mid).catch(() =>
         console.warn("Delivery deferred to scheduled recovery"),

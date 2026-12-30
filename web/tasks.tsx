@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
   Columns3,
   List,
@@ -551,7 +551,7 @@ function TaskDetail({
     </>
   );
 }
-export function Tasks() {
+export function Tasks({ linkedTask }: { linkedTask: string }) {
   const { project, projects, api, refresh, write, admin, me, name, modal } =
     useApp();
   const [queueId, choose] = useState("");
@@ -560,6 +560,23 @@ export function Tasks() {
   const [board, toggle] = useState(false);
   const [mode, edit] = useState<Mode>();
   const [selected, set] = useState<Detail>();
+  useEffect(() => {
+    if (!linkedTask) return;
+    let active = true;
+    api<Detail>("task", { id: linkedTask })
+      .then((t) => {
+        if (active) {
+          set(t);
+          edit("detail");
+        }
+      })
+      .catch((e) => {
+        if (active) fail(info(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [linkedTask, api]);
   const [busy, working] = useState(false);
   const [error, fail] = useState("");
   const queues = usePage<Queue>("queues", { project_id: project || undefined });

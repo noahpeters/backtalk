@@ -1,3 +1,4 @@
+import { deviceId } from "./push";
 import {
   useEffect,
   useLayoutEffect,
@@ -101,7 +102,7 @@ function Post({
     }
   }
   return (
-    <article className="post">
+    <article className="post" data-message={m.id}>
       <button
         className="face"
         onClick={() => sender && modal({ kind: "participant", id: sender.id })}
@@ -427,6 +428,7 @@ function Composer({ root }: { root?: string }) {
 }
 
 function Feed({ root }: { root?: string }) {
+  const { me } = useApp();
   const {
     channel: c,
     api,
@@ -509,6 +511,38 @@ function Feed({ root }: { root?: string }) {
       scroll.current = null;
     }
   }, [page]);
+  const latest = page.items[0];
+  useEffect(() => {
+    if (
+      !root ||
+      !latest ||
+      latest.thread_id !== root ||
+      latest.sender_id === me.id ||
+      Date.now() - latest.created_at > 10000
+    )
+      return;
+    const id = deviceId(me.id);
+    const el = viewport.current?.querySelector(
+      '[data-message="' + latest.id + '"]',
+    );
+    if (!id || !el) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (
+          entries.some((e) => e.intersectionRatio >= 0.8) &&
+          document.visibilityState === "visible" &&
+          document.hasFocus() &&
+          !document.querySelector("dialog[open],.shell.drawer")
+        ) {
+          observer.disconnect();
+          void api("push_seen", { id, message_id: latest.id }).catch(() => {});
+        }
+      },
+      { threshold: 0.8 },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [root, latest, me.id, api]);
   const ordered = [...page.items].reverse();
   return (
     <section className="feed">

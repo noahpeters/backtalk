@@ -1,9 +1,11 @@
+import { PushPanel } from "./push";
 import "@fontsource-variable/inter";
 import "./style.css";
 import { createRoot } from "react-dom/client";
 import { useCallback, useEffect, useState, useMemo } from "react";
 import {
   Activity,
+  Bell,
   ListChecks,
   BookOpenCheck,
   Check,
@@ -52,6 +54,13 @@ import { People, Records, Diagnostics, PopupContent } from "./tools";
 const invitation =
   new URLSearchParams(location.hash.slice(1)).get("invite") || "";
 if (invitation) history.replaceState(null, "", location.pathname);
+// Keep the opaque link through sign-in, including clicks while signed out.
+navigator.serviceWorker?.addEventListener("message", (event) => {
+  if (/^[a-f0-9]{32}$/.test(event.data?.push)) {
+    history.replaceState(null, "", "#push=" + event.data.push);
+    window.dispatchEvent(new Event("backtalk-push"));
+  }
+});
 const storage = "backtalk.accounts";
 function Entry() {
   const [accounts, setAccounts] = useState<Saved[]>(() =>
@@ -204,6 +213,8 @@ function Workspace({
   const [teams, setTeams] = useState<Group[]>([]);
   const [view, setView] = useState<Panel>("messages");
   const [selected, setSelected] = useState("");
+  const [notifications, configure] = useState(false);
+  const [linkedTask, link] = useState("");
   const [thread, setThread] = useState("");
   const [project, choose] = useState("");
   const [observe, toggle] = useState(false);
@@ -228,6 +239,43 @@ function Workspace({
       }),
     [token],
   );
+  useEffect(() => {
+    let active = true;
+    function resolve(notification: string) {
+      if (!/^[a-f0-9]{32}$/.test(notification)) return;
+      api<{ channel_id: string; thread_id: string; task_id: string | null }>(
+        "push_open",
+        { notification },
+      )
+        .then((r) => {
+          if (!active) return;
+          history.replaceState(null, "", location.pathname);
+          show(false);
+          configure(false);
+          setModal(null);
+          choose("");
+          fail("");
+          setSelected(r.channel_id);
+          setView(r.task_id ? "tasks" : "messages");
+          setThread(r.task_id ? "" : r.thread_id);
+          link(r.task_id || "");
+        })
+        .catch(() => {
+          if (active)
+            fail(
+              "Notification unavailable. Check your account and channel access.",
+            );
+        });
+    }
+    const receive = () =>
+      resolve(new URLSearchParams(location.hash.slice(1)).get("push") || "");
+    receive();
+    window.addEventListener("backtalk-push", receive);
+    return () => {
+      active = false;
+      window.removeEventListener("backtalk-push", receive);
+    };
+  }, [api]);
   const live = useRealtime(token, refresh);
   useEffect(() => {
     let ok = true;
@@ -301,6 +349,7 @@ function Workspace({
     show(false);
     setModal(null);
     fail("");
+    link("");
     setView(panel);
     setThread(threadId);
     if (channelId) {
@@ -360,6 +409,7 @@ function Workspace({
         open,
       }}
     >
+      {notifications && <PushPanel close={() => configure(false)} />}
       <div
         className={"shell" + (drawer ? " drawer" : "")}
         onKeyDown={(e) => {
@@ -527,6 +577,13 @@ function Workspace({
                 </small>
               </span>
             </button>
+            {me.type === "human" && write && (
+              <IconButton
+                label="Notifications"
+                icon={Bell}
+                onClick={() => configure(true)}
+              />
+            )}
             <IconButton
               label="Integrations"
               icon={Settings2}
@@ -571,7 +628,7 @@ function Workspace({
           ) : view === "search" || view === "inbox" ? (
             <Results key={view} />
           ) : view === "tasks" ? (
-            <Tasks key={project} />
+            <Tasks key={project} linkedTask={linkedTask} />
           ) : view === "participants" ? (
             <People />
           ) : view === "diagnostics" ? (
