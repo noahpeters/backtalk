@@ -9,8 +9,8 @@ async function capture(page: Page, name: string) {
   if (process.env.BACKTALK_CAPTURE && !process.env.E2E_BASE_URL)
     await page.screenshot({ path: ".wrangler/" + name + ".png" });
 }
-async function workspace(page: Page) {
-  await page.goto("/");
+async function workspace(page: Page, path = "/") {
+  await page.goto(path);
   await page.evaluate(() => document.fonts.ready);
   await capture(page, "welcome");
   await button(page, "Create a workspace").click();
@@ -623,4 +623,121 @@ test("notifications guide on desktop and narrow screens without prompting over H
     ).toBe(true);
     await button(page, "Close").click();
   }
+});
+
+test("a local push event shows a correlated, generic notification", async ({
+  page,
+  context,
+  baseURL,
+}) => {
+  test.skip(!!process.env.E2E_BASE_URL, "Only the isolated local Worker");
+  await context.grantPermissions(["notifications"], { origin: baseURL });
+  await page.goto("/");
+  const active = context.waitForEvent("serviceworker");
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+  });
+  const worker = await active;
+  const id = randomBytes(16).toString("hex");
+  await worker.evaluate((id) => {
+    const event = new (self as any).PushEvent("push", {
+      data: JSON.stringify({ id, test: true }),
+    });
+    // Synthetic dispatch has no browser-managed extendable event lifetime.
+    Object.defineProperty(event, "waitUntil", {
+      value: (p: Promise<void>) => {
+        void p;
+      },
+    });
+    self.dispatchEvent(event);
+  }, id);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const reg = await navigator.serviceWorker.ready;
+        return (await reg.getNotifications()).map((n) => [
+          n.tag,
+          n.body,
+          n.data,
+        ]);
+      }),
+    )
+    .toEqual([
+      ["test-" + id, "Test notification received.", { id: "", test_id: id }],
+    ]);
+});
+
+test("test outcomes distinguish provider acceptance from receipt on a narrow screen", async ({
+  page,
+  baseURL,
+}) => {
+  test.skip(!!process.env.E2E_BASE_URL, "Local presentation fixture only");
+  const origin = "https://backtalk.test";
+  const id = randomBytes(16).toString("hex"),
+    device = randomUUID();
+  let state = "queued";
+  await page.addInitScript(() => {
+    const reg = { getNotifications: async () => [] };
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: {
+        register: async () => reg,
+        ready: Promise.resolve(reg),
+        addEventListener() {},
+        removeEventListener() {},
+      },
+    });
+  });
+  // Proxy this isolated secure-context fixture to the local test Worker only.
+  await page.route(origin + "/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/realtime") return route.fulfill({ status: 204 });
+    if (path === "/api/push_test")
+      return route.fulfill({ json: { queued: true, test_id: id } });
+    if (path === "/api/push_settings")
+      return route.fulfill({
+        json: {
+          devices: [{ id: device, label: "Phone", created_at: Date.now() }],
+          muted: [],
+          following: false,
+          public_key: "fixture",
+          test: route.request().postDataJSON().test_id
+            ? {
+                id,
+                device_id: device,
+                created_at: Date.now(),
+                attempts: state === "queued" ? 0 : 1,
+                state,
+                provider: "Apple",
+                http_status: state === "accepted" ? 201 : null,
+              }
+            : null,
+        },
+      });
+    const response = await route.fetch({
+      url: baseURL + path,
+      headers: {
+        ...route.request().headers(),
+        origin: new URL(baseURL!).origin,
+      },
+      maxRedirects: 0,
+    });
+    await route.fulfill({ response });
+  });
+  await workspace(page, origin + "/");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button(page, "Open sidebar").click();
+  await button(page, "Notifications").click();
+  await button(page, "Send test notification").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Queued");
+  state = "attempted";
+  await expect(dialog).toContainText("Attempt in progress");
+  state = "accepted";
+  await expect(dialog).toContainText("Provider accepted");
+  await expect(dialog).toContainText("Apple · HTTP 201");
+  await expect(dialog).toContainText("Device receipt unverified.");
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
 });
