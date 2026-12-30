@@ -625,7 +625,7 @@ test("notifications guide on desktop and narrow screens without prompting over H
   }
 });
 
-test("a local push event shows a correlated, generic notification", async ({
+test("a push event awaits a correlated, generic notification", async ({
   page,
   context,
   baseURL,
@@ -640,32 +640,49 @@ test("a local push event shows a correlated, generic notification", async ({
   });
   const worker = await active;
   const id = randomBytes(16).toString("hex");
-  await worker.evaluate((id) => {
-    const event = new (self as any).PushEvent("push", {
+  const shown = await worker.evaluate(async (id) => {
+    const sw = self as unknown as {
+      registration: ServiceWorkerRegistration;
+      PushEvent: new (type: string, init: { data: string }) => Event;
+    };
+    const event = new sw.PushEvent("push", {
       data: JSON.stringify({ id, test: true }),
     });
-    // Synthetic dispatch has no browser-managed extendable event lifetime.
+    // Headless shells may discard a notification immediately. Check the
+    // real showNotification call and its lifetime instead of OS retention.
+    const reg = sw.registration,
+      show = reg.showNotification.bind(reg);
+    let options: NotificationOptions | undefined, title: string | undefined;
+    let lifetime: Promise<void> | undefined,
+      displayed: Promise<void> | undefined;
+    reg.showNotification = (name, init) => {
+      title = name;
+      options = init;
+      displayed = show(name, init);
+      return displayed;
+    };
     Object.defineProperty(event, "waitUntil", {
       value: (p: Promise<void>) => {
-        void p;
+        lifetime = p;
       },
     });
-    self.dispatchEvent(event);
+    try {
+      self.dispatchEvent(event);
+      await lifetime;
+      return { title, options, waited: !!lifetime && lifetime === displayed };
+    } finally {
+      reg.showNotification = show;
+    }
   }, id);
-  await expect
-    .poll(() =>
-      page.evaluate(async () => {
-        const reg = await navigator.serviceWorker.ready;
-        return (await reg.getNotifications()).map((n) => [
-          n.tag,
-          n.body,
-          n.data,
-        ]);
-      }),
-    )
-    .toEqual([
-      ["test-" + id, "Test notification received.", { id: "", test_id: id }],
-    ]);
+  expect(shown).toMatchObject({
+    title: "Backtalk",
+    waited: true,
+    options: {
+      tag: "test-" + id,
+      body: "Test notification received.",
+      data: { id: "", test_id: id },
+    },
+  });
 });
 
 test("test outcomes distinguish provider acceptance from receipt on a narrow screen", async ({
@@ -674,11 +691,17 @@ test("test outcomes distinguish provider acceptance from receipt on a narrow scr
 }) => {
   test.skip(!!process.env.E2E_BASE_URL, "Local presentation fixture only");
   const origin = "https://backtalk.test";
+  await page.context().grantPermissions(["notifications"], { origin });
   const id = randomBytes(16).toString("hex"),
     device = randomUUID();
   let state = "queued";
   await page.addInitScript(() => {
-    const reg = { getNotifications: async () => [] };
+    const reg = {
+      getNotifications: async () => {
+        const test_id = sessionStorage.getItem("fixture-notification");
+        return test_id ? [{ tag: "test-" + test_id, data: { test_id } }] : [];
+      },
+    };
     Object.defineProperty(navigator, "serviceWorker", {
       value: {
         register: async () => reg,
@@ -737,6 +760,11 @@ test("test outcomes distinguish provider acceptance from receipt on a narrow scr
   await expect(dialog).toContainText("Provider accepted");
   await expect(dialog).toContainText("Apple · HTTP 201");
   await expect(dialog).toContainText("Device receipt unverified.");
+  await page.evaluate(
+    (id) => sessionStorage.setItem("fixture-notification", id),
+    id,
+  );
+  await expect(dialog).toContainText("Notification confirmed on this device.");
   expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
     true,
   );
