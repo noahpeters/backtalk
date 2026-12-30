@@ -30,6 +30,39 @@ export function category(value: unknown, allowed: string[]) {
   return typeof value === "string" && allowed.includes(value) ? value : "other";
 }
 
+// Diagnostic filter only. A user agent can be spoofed and grants no trust.
+// Never log arbitrary hosts, identifiers, userinfo, queries or fragments.
+export function publicMuseCallback(req: Request, uris: unknown) {
+  if (
+    !/^Muse\/[0-9.]+$/.test(req.headers.get("User-Agent") ?? "") ||
+    !Array.isArray(uris) ||
+    uris.length !== 1
+  )
+    return;
+  const value = uris[0];
+  if (typeof value !== "string" || value.length > 512) return;
+  const url = URL.parse(value);
+  if (
+    !url ||
+    ![
+      "agent.meta.ai",
+      "meta.ai",
+      "www.meta.ai",
+      "muse.ai",
+      "www.muse.ai",
+    ].includes(url.hostname)
+  )
+    return;
+  // Require a byte-for-byte canonical HTTPS URI and only public route words.
+  if (value !== "https://" + url.hostname + url.pathname) return;
+  if (
+    /^\/(?:api\/|hatch\/|mcp\/|connectors?\/|oauth2?\/|auth\/){1,6}(?:callback|redirect)\/?$/.test(
+      url.pathname,
+    )
+  )
+    return value;
+}
+
 // Never copy arbitrary request values, URLs or exception messages into a trace.
 export function oauthTrace(req: Request, env: Env, url: URL) {
   const until = env.MCP_OAUTH_LOG_UNTIL_MS;
