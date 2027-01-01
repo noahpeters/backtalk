@@ -689,8 +689,6 @@ const requiredScope: Record<EventName, "write" | "claim"> = {
   "task.available": "claim",
   "task.assigned": "claim",
   "dependency.completed": "claim",
-  "review.requested": "write",
-  "review.result": "write",
   "task.completed": "write",
   "task.blocked": "write",
   "work.requested": "write",

@@ -36,7 +36,7 @@ npx playwright install chromium
 npm run e2e
 ```
 
-In another shell with the local Worker running, run `npm run demo`. It creates a disposable workspace and two deterministic external service clients, exercises concurrent claims, an SSE wakeup path, artifact verification and independent review, then reports completed and blocked items. It accepts only loopback hosts. It performs no AI inference. See [verification](docs/verification.md).
+In another shell with the local Worker running, run `npm run demo`. It creates a disposable workspace and two deterministic external service clients, exercises concurrent claims, an SSE wakeup path, artifact verification and task completion, then reports completed and blocked items. It accepts only loopback hosts. It performs no AI inference. See [verification](docs/verification.md).
 
 ## Reference
 
@@ -44,7 +44,7 @@ In another shell with the local Worker running, run `npm run demo`. It creates a
 - [Deployment, costs and troubleshooting](docs/deployment.md)
 - [REST, CLI and versioned message protocol](docs/api.md)
 - [Events, signing, retries and external delivery adapters](docs/events.md)
-- [Tasks, reviews and execution adapter contract](docs/tasks.md)
+- [Tasks and execution adapter contract](docs/tasks.md)
 - [Security and threat model](docs/security.md)
 - [Participant operating guide](docs/participant.md)
 - [Human user guide](docs/human.md)

@@ -242,9 +242,7 @@ type TaskSignal =
   | "task.available"
   | "task.assigned"
   | "task.blocked"
-  | "task.completed"
-  | "review.requested"
-  | "review.result";
+  | "task.completed";
 
 type Event = {
   signal?: TaskSignal;
@@ -263,7 +261,7 @@ async function targets(c: Context, t: Args, event: Event) {
   // Preserve the transition even if nobody can currently receive the event.
   const ids = event.recipients ?? [];
   if (event.signal === "task.completed") ids.push(t.creator_id);
-  if (event.signal === "task.blocked" || event.signal === "review.result") {
+  if (event.signal === "task.blocked") {
     ids.push(t.creator_id);
     if (t.assignee_id) ids.push(t.assignee_id);
   }
@@ -374,7 +372,6 @@ export async function save(c: Context, t: Args, event: Event) {
           expects_response:
             recipients.length > 0 &&
             (event.type === "request" ||
-              event.type === "review_request" ||
               event.signal === "task.blocked"),
           content:
             event.action +

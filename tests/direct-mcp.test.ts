@@ -431,8 +431,6 @@ it("connects two independent OAuth grants via direct MCP, routes signed question
         "task.available",
         "task.assigned",
         "dependency.completed",
-        "review.requested",
-        "review.result",
         "task.completed",
         "task.blocked",
         "work.requested",

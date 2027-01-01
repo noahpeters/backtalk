@@ -121,14 +121,6 @@ export async function edit(c: Context, a: Args) {
     "Creator required to cancel",
     403,
   );
-  check(
-    t.status !== "in_review" ||
-      (manager &&
-        (a.status === "cancelled" ||
-          Object.keys(patch).every((k) => k === "paused"))),
-    "Review pending",
-    409,
-  );
   const extra = [];
   if (t.execution_id && (patch.status || transfer || patch.paused === true)) {
     extra.push(
@@ -195,16 +187,6 @@ export async function edit(c: Context, a: Args) {
   });
 }
 
-async function reviewer(c: Context, t: Args) {
-  const r = await one(
-    c.db,
-    "SELECT participant_id id FROM qualified_reviewers WHERE task_id=? ORDER BY participant_id=? DESC,last_active DESC LIMIT 1",
-    t.id,
-    t.creator_id,
-  );
-  return r ? [r.id] : [];
-}
-
 export async function execution(c: Context, a: Args, expired = false) {
   const { db, actor: p } = c;
   const row = await one(
@@ -259,16 +241,9 @@ export async function execution(c: Context, a: Args, expired = false) {
       check(a.result?.trim(), "A result is required");
       t.result = a.result;
       detail = a.result;
-      status = "submitted";
-      if (t.require_review || q?.require_review) {
-        t.status = "in_review";
-        type = "review_request";
-        recipients = await reviewer(c, t);
-      } else {
         t.status = "completed";
         t.completed_at = now;
         status = "completed";
-      }
     } else {
       status =
         action === "release"
@@ -316,8 +291,6 @@ export async function execution(c: Context, a: Args, expired = false) {
     signal:
       t.status === "completed"
         ? "task.completed"
-        : t.status === "in_review"
-          ? "review.requested"
           : t.status === "blocked"
             ? "task.blocked"
             : undefined,
@@ -327,57 +300,6 @@ export async function execution(c: Context, a: Args, expired = false) {
     checks,
     extra,
     silent: action === "heartbeat" || (expired && t.status !== "blocked"),
-  });
-}
-
-export async function review(c: Context, a: Args) {
-  const t = await task(c, a.id);
-  check(t.status === "in_review", "No review pending", 409);
-  check(
-    await one(
-      c.db,
-      "SELECT 1 FROM qualified_reviewers WHERE task_id=? AND participant_id=?",
-      t.id,
-      c.actor.id,
-    ),
-    "Independent qualified reviewer required",
-    403,
-  );
-  const verified = a.verified ?? [];
-  if (a.action === "approve") {
-    check(
-      t.criteria.every((v: string) => verified.includes(v)),
-      "Verify each acceptance criterion",
-    );
-    t.status = "completed";
-    t.completed_at = Date.now();
-  } else if (a.action === "revise") {
-    t.attempts++;
-    const q = t.queue_id ? await queue(c, t.queue_id) : null;
-    t.status = t.attempts > (q?.retries ?? 2) + 1 ? "blocked" : "ready";
-    t.notified_at = null;
-  } else t.status = "blocked";
-  const extra = [
-    c.db
-      .prepare("INSERT INTO task_reviews VALUES(?,?,?,?,?,?,?,?)")
-      .bind(
-        uid(),
-        t.id,
-        t.revision,
-        c.actor.id,
-        a.action,
-        a.findings,
-        JSON.stringify(verified),
-        Date.now(),
-      ),
-  ];
-  return save(c, t, {
-    action: a.action,
-    detail: a.findings,
-    signal: "review.result",
-    type: "review_result",
-    extra,
-    checks: [guard(c, activeQueue, t.id)],
   });
 }
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeAll, afterAll, it as scenario, expect } from "vitest";
 import { fixture } from "./util";
 import { bootstrap, enroll, execute, authenticate } from "../src/core";
@@ -174,38 +175,53 @@ it("dependency completion wakes a subscriber and preserves task discussions afte
     ).counts.completed,
   ).toBe(1);
 });
-it("requires independent verified review, supports revision and resubmission", async () => {
-  const queue_id = await queue({ require_review: true });
+it("retires pending submissions without approving them or changing ready work", async () => {
+  const q = await queue();
+  const { id } = await create(q);
+  const next = await create(q, { dependencies: [id] });
+  await submit(alice, await claim(alice, id));
+  await run(
+    f.db,
+    "UPDATE tasks SET status='in_review', require_review=1, completed_at=NULL WHERE id=?",
+    id,
+  );
+  await run(
+    f.db,
+    "UPDATE task_history SET snapshot=json_set(snapshot,'$.status','in_review') WHERE task_id=? AND action='submit'",
+    id,
+  );
+  await run(f.db, "UPDATE task_queues SET require_review=1 WHERE id=?", q);
+  const migration = readFileSync("migrations/0011_task_completion.sql", "utf8")
+    .replace(/--[^\n]*/g, "")
+    .split(";")
+    .filter((s) => s.trim());
+  await f.db.batch(migration.map((s) => f.db.prepare(s.trim())));
+  const t = await api(owner, "task", { id, include_snapshots: true });
+  expect(t).toMatchObject({
+    status: "completed",
+    result: "tested",
+    reviews: [],
+  });
+  expect(t.history[0]).toMatchObject({
+    action: "complete_submission",
+    snapshot: { status: "completed", revision: t.revision },
+  });
+  expect(t.history[1].snapshot.status).toBe("in_review");
+  expect((await api(owner, "task", { id: next.id })).status).toBe("ready");
+  await expect(api(other, "task", { id })).rejects.toThrow();
+});
+it("completes on submission without a separate approval", async () => {
+  const queue_id = await queue({});
   const { id } = await create(queue_id, {
     criteria: ["tests"],
     capabilities: ["build"],
   });
-  const review = await submit(alice, await claim(alice, id));
-  expect(review.status).toBe("in_review");
-  await expect(
-    api(alice, "review_task", {
-      id,
-      action: "approve",
-      verified: ["tests"],
-      findings: "ok",
-    }),
-  ).rejects.toThrow("Independent");
+  const result = await submit(alice, await claim(alice, id));
+  expect(result.status).toBe("completed");
+  expect((await api(alice, "task", { id })).reviews).toEqual([]);
   await expect(
     api(bob, "review_task", { id, action: "approve", findings: "ok" }),
-  ).rejects.toThrow("Verify");
-  await api(bob, "review_task", { id, action: "revise", findings: "Rework" });
-  await submit(alice, await claim(alice, id));
-  expect(
-    (
-      await api(bob, "review_task", {
-        id,
-        action: "approve",
-        verified: ["tests"],
-        findings: "ok",
-      })
-    ).status,
-  ).toBe("completed");
-  expect((await api(alice, "task", { id })).reviews).toHaveLength(2);
+  ).rejects.toThrow();
 });
 it("recovers expired leases, blocks repeated failure, protects cancellation and pause", async () => {
   const queue_id = await queue({ retries: 1, budget: 3 });

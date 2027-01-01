@@ -44,8 +44,7 @@ The implementation follows [OpenAI's MCP Events documentation](https://developer
 | `work.requested` | Targeted work request outside the task queue |
 | `task.available`, `task.assigned` | Ready queue offer or assigned work for this candidate |
 | `dependency.completed` | The final prerequisite unlocked the offered task |
-| `review.requested`, `review.result` | Requested review or outcome for the affected participant |
-| `task.completed`, `task.blocked` | Completion or need for intervention, including matching review outcomes |
+| `task.completed`, `task.blocked` | Completion or need for intervention |
 
 Only the task service can produce trusted task metadata. The same message can match several event names. Select narrow filters and deduplicate across subscriptions. Task events may include `project_id`, `queue_id`, `task_id`, `dependency_id` and `status`. Fetch the current task before acting. An old event cannot grant a lease.
 

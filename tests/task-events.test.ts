@@ -47,8 +47,6 @@ beforeAll(async () => {
         "dependency.completed",
         "task.completed",
         "task.blocked",
-        "review.requested",
-        "review.result",
       ].map((event_name) =>
         api(token, "subscribe", { event_name, mode: "inbox" }),
       ),
@@ -131,27 +129,16 @@ it("attaches the final dependency to one qualified offer even if dispatch waited
   expect((await signals(later))[0].activity.dependency_id).toBeFalsy();
 }, 60000);
 
-it("routes an independent review, its outcome and intervention to affected members only", async () => {
-  const t = await create({ assignee_id: workerId, require_review: true });
+it("routes completion and intervention to affected members only", async () => {
+  const t = await create({ assignee_id: workerId });
   await finish(t.id);
   expect((await signals(t))[0]).toMatchObject({
-    activity: { name: "review.requested", status: "in_review" },
+    activity: { name: "task.completed", status: "completed" },
     recipients: [ownerId],
-    expects_response: true,
-  });
-  await api(owner, "review_task", {
-    id: t.id,
-    action: "approve",
-    findings: "Pass",
-  });
-  expect((await signals(t))[0]).toMatchObject({
-    activity: { name: "review.result", status: "completed" },
-    recipients: [workerId],
     expects_response: false,
   });
   expect(await routes((await signals(t))[0])).toEqual([
-    { participant_id: workerId, event_name: "review.result" },
-    { participant_id: workerId, event_name: "task.completed" },
+    { participant_id: ownerId, event_name: "task.completed" },
   ]);
   const blocked = await create({ assignee_id: workerId });
   await api(worker, "update_task", {

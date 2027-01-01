@@ -88,7 +88,6 @@ export async function manage(c: Context, action: string, a: Args) {
     "name",
     "ordering",
     "concurrency",
-    "require_review",
     "lease_ms",
     "start_hour",
     "end_hour",

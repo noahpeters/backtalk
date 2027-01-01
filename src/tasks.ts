@@ -12,14 +12,7 @@ import {
 } from "./shared";
 import { taskSpecs } from "./tasks/fields";
 import { details, search, create, save, guard, task } from "./tasks/storage";
-import {
-  claim,
-  edit,
-  execution,
-  review,
-  order,
-  escalation,
-} from "./tasks/execution";
+import { claim, edit, execution, order, escalation } from "./tasks/execution";
 import { manage } from "./tasks/queue";
 export { taskActions, taskReads } from "./tasks/fields";
 
@@ -241,9 +234,6 @@ export async function taskAction(
       return claim(c, args);
     case "execution":
       result = await execution(c, args);
-      break;
-    case "review_task":
-      result = await review(c, args);
       break;
     default:
       result = await manage(c, action, args);

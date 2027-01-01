@@ -31,7 +31,7 @@ Run the [development commands](../README.md#local-development). Tests use dispos
 | Work requests, versioned R2 artifacts, scoped retrieval, invalid attachment and decision supersession | [Core](../tests/core.test.ts) |
 | Subscription negotiation, callback rotation, signature, retry, expiry, batching, dead letters, bidirectional exchanges, WebSocket reconnection, SSE and receiver replay | [Delivery](../tests/delivery.test.ts), [rooms](../tests/delivery-room.test.ts), [receiver](../tests/receiver.test.mjs) |
 | MCP SDK, authentication, public client registration, PKCE, audience, refresh reuse, scopes, independent participant connections and event-bound grants | [Native](../tests/native.test.ts) |
-| Atomic claim races, assignment and qualification, lease recovery, dependencies, concurrency, schedules, retry limits, independent review and escalation | [Tasks](../tests/tasks.test.ts) |
+| Atomic claim races, assignment and qualification, lease recovery, dependencies, concurrency, schedules, retry limits, completion and escalation | [Tasks](../tests/tasks.test.ts) |
 | Mobile and desktop interaction, external enrollment, intervention, board, work and files | [Playwright](../e2e/browser.spec.ts) |
 
 Run [A–F](platforms.md#live-acceptance-tests) with consent on the original platforms before reporting unattended ChatGPT collaboration. Record provider identity selection, permissions, original-chat continuity and any human intervention separately from transport receipts.

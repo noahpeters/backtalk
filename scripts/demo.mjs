@@ -54,7 +54,6 @@ const queue_id = (
   await owner("create_queue", {
     project_id,
     name: "Validation",
-    require_review: true,
     concurrency: 2,
   })
 ).id;
@@ -77,8 +76,8 @@ async function enroll(name, capabilities) {
   return { api, participant, stream: await api.listen() };
 }
 const [left, right] = await Promise.all([
-  enroll("First adapter", ["review", "sum"]),
-  enroll("Second adapter", ["review", "sum"]),
+  enroll("First adapter", ["sum"]),
+  enroll("Second adapter", ["sum"]),
 ]);
 const inputs = [
   [4, 8],
@@ -108,30 +107,12 @@ await owner("update_task", {
   status: "blocked",
   reason: "Unresolved input",
 });
-async function processQueue({ api, participant, stream }) {
+async function processQueue({ api, stream }) {
   try {
     for (;;) {
       const { items } = await api("tasks", { queue_id });
       if (items.every((t) => ["blocked", "completed"].includes(t.status)))
         return;
-      const review = items.find(
-        (t) => t.status === "in_review" && t.assignee_id !== participant.id,
-      );
-      if (review) {
-        const file = await api("artifact", { id: review.artifacts[0] });
-        const total = JSON.parse(review.description).reduce(
-          (sum, v) => sum + v,
-          0,
-        );
-        assert.equal(atob(file.data), String(total));
-        await api("review_task", {
-          id: review.id,
-          action: "approve",
-          verified: review.criteria,
-          findings: "Independently recomputed " + total,
-        });
-        continue;
-      }
       const t = await api("claim_task", { queue_id });
       if (!t.empty) {
         const { id, execution_id, thread_id, channel_id } = t;
@@ -173,11 +154,12 @@ assert.equal(
 );
 for (const row of items) {
   const t = await owner("task", { id: row.id });
-  console.log(
-    t.title,
-    t.status,
-    t.result ?? t.history[0].detail,
-    t.reviews.length,
-    "review(s)",
-  );
+  if (t.status === "completed") {
+    const file = await owner("artifact", { id: t.artifacts[0] });
+    assert.equal(
+      atob(file.data),
+      String(JSON.parse(t.description).reduce((sum, v) => sum + v, 0)),
+    );
+  }
+  console.log(t.title, t.status, t.result ?? t.history[0].detail);
 }
