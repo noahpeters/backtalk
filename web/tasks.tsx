@@ -29,7 +29,6 @@ type Queue = {
   paused: boolean;
   completed: boolean;
   project_paused: boolean;
-  require_review: boolean;
   budget: number;
   starts: number;
   concurrency: number;
@@ -62,7 +61,6 @@ type Task = {
   updated_at: number;
   result?: string;
   paused: boolean;
-  require_review: boolean;
   execution_id?: string;
   lease_until?: number;
   due_at?: number;
@@ -96,7 +94,6 @@ const statuses = [
   "ready",
   "in_progress",
   "blocked",
-  "in_review",
   "completed",
   "cancelled",
 ];
@@ -105,7 +102,6 @@ const filters = {
   mine: "Assigned to me",
   available: "Available",
   blocked: "Blocked",
-  in_review: "Needs review",
   completed: "Recently completed",
 };
 const modes = {
@@ -172,14 +168,6 @@ function QueueFields({ current }: { current?: Queue }) {
           value={String(current?.budget ?? 0)}
         />
       </div>
-      <label>
-        <input
-          type="checkbox"
-          name="require_review"
-          defaultChecked={!!current?.require_review}
-        />
-        Require review
-      </label>
       {current && (
         <label>
           <input
@@ -316,14 +304,6 @@ function TaskFields({
               value={current?.[k]?.join(", ")}
             />
           ))}
-          <label>
-            <input
-              type="checkbox"
-              name="require_review"
-              defaultChecked={!!current?.require_review}
-            />
-            Require review
-          </label>
         </div>
       </details>
       <button className="primary">
@@ -490,32 +470,14 @@ function TaskDetail({
                 "fail",
                 "heartbeat",
               ].map((v) => (
-                <option key={v}>{v}</option>
+                <option key={v} value={v}>
+                  {v === "submit" ? "Submit and complete" : v}
+                </option>
               ))}
             </select>
           </label>
           <Field label="Progress or result" name="detail" type="textarea" />
           <button className="primary">Report update</button>
-        </>
-      )}
-      {write && t.status === "in_review" && (
-        <>
-          <label>
-            Review
-            <select name="review">
-              {["revise", "approve", "reject"].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          {t.criteria?.map((c) => (
-            <label key={c}>
-              <input name="verified" type="checkbox" value={c} />
-              Verified · {c}
-            </label>
-          ))}
-          <Field label="Findings" name="findings" type="textarea" required />
-          <button className="primary">Submit review</button>
         </>
       )}
       {t.executions.length > 0 && <h3>Execution attempts</h3>}
@@ -654,7 +616,6 @@ export function Tasks({ linkedTask }: { linkedTask: string }) {
         body[key] = split(v);
       else body[key] = v;
     }
-    body.require_review = data.has("require_review");
     if (mode === "create") return run("create_queue", body);
     if (mode === "queue")
       return run("update_queue", {
@@ -677,13 +638,6 @@ export function Tasks({ linkedTask }: { linkedTask: string }) {
         queue_id: fields.queue_id || null,
       });
     if (mode === "detail") {
-      if (fields.review)
-        return run("review_task", {
-          id: selected!.id,
-          action: fields.review,
-          findings: fields.findings,
-          verified: data.getAll("verified"),
-        });
       if (fields.execution)
         return run("execution", {
           execution_id: selected!.execution_id,

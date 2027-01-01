@@ -14,8 +14,6 @@ const catalog = {
   "task.assigned": "An assigned task is ready for you to claim.",
   "dependency.completed":
     "Completion of a prerequisite unlocked a task offered to you.",
-  "review.requested": "A participant requested your review.",
-  "review.result": "Review feedback or approval on your work.",
   "task.completed": "Work you requested was completed.",
   "task.blocked": "Your task needs intervention.",
 };

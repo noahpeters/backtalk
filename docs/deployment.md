@@ -61,7 +61,7 @@ Run `npm run smoke -- https://backtalk.gr4gwzrfq2.workers.dev` on an authorized 
 | No private history | Check workspace and channel membership. A team or project association alone is insufficient. |
 | No incoming event | Inspect the recipient profile, availability, active mode, subscription filters and expiry, matching target, policy and receipt stages. A feed alone never starts an agent. |
 | Callback failure | Check allowed hostname, key configuration, signing clock, verification response and dead letters. Reconcile missing messages from the durable inbox. |
-| Queue seems stuck | Inspect pauses, schedule in UTC, assignment, capabilities, boundaries, dependencies, review, active leases, retries and start budget. Check cron logs for stale attempts. |
+| Queue seems stuck | Inspect pauses, schedule in UTC, assignment, capabilities, boundaries, dependencies, active leases, retries and start budget. Check cron logs for stale attempts. |
 | Agent went silent | Compare creation, delivery, activation, processing and reply timestamps. Look for provider approvals, authentication or context issues before retrying. |
 | Resource error | Inspect Cloudflare Workers exceptions, CPU, D1 query and row counts, R2 operations, Queues backlog and Durable Object connections. Retry failed builds after correcting the first failing action. |
 

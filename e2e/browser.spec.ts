@@ -110,6 +110,7 @@ test("project queue, checklist entry, manual claim and completion", async ({
     .click();
   await button(page, "Tasks").click();
   await button(page, "Create queue").click();
+  await expect(page.getByLabel("Require review")).toHaveCount(0);
   await page
     .getByRole("combobox", { name: "Project", exact: true })
     .selectOption({ label: "Launch" });
@@ -138,7 +139,13 @@ test("project queue, checklist entry, manual claim and completion", async ({
   await expect(page.getByText("Review notes")).toBeVisible();
   await expect(page.getByText("Ignore this")).toHaveCount(0);
   await button(page, "Task board").click();
+  await expect(page.getByText(/^(needs|in) review$/i)).toHaveCount(0);
   await capture(page, "board");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(
+    page.getByRole("heading", { name: "completed", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/^(needs|in) review$/i)).toHaveCount(0);
   await page.getByText("Prepare checklist").click();
   await button(page, "Claim task").click();
   await expect(page.getByRole("dialog")).toHaveCount(0);

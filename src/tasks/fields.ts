@@ -23,12 +23,10 @@ const common = {
   artifacts: z.array(id).optional(),
   references: z.array(url).optional(),
   repositories: z.array(url).optional(),
-  require_review: flag,
 };
 const queueFields = {
   ordering: z.enum(["priority", "manual"]).optional(),
   concurrency: positive,
-  require_review: flag,
   budget: num,
   start_hour: hour,
   end_hour: hour,
@@ -46,7 +44,7 @@ export const taskSpecs = {
     { project_id: id.optional(), ...page },
   ],
   create_queue: [
-    "Create a persistent project queue with optional review or hours.",
+    "Create a persistent project queue with optional working hours.",
     { project_id: id, name, ...queueFields },
   ],
   update_queue: [
@@ -121,7 +119,7 @@ export const taskSpecs = {
     { id: id.optional(), queue_id: id.optional(), lease_ms: lease },
   ],
   execution: [
-    "Renew a lease, report progress, release, report failure or submit a result for review or completion.",
+    "Renew a lease, report progress, release, report failure or submit a result to complete the task.",
     {
       execution_id: id,
       action: z.enum([
@@ -135,15 +133,6 @@ export const taskSpecs = {
       detail: detail.optional(),
       result: detail.optional(),
       lease_ms: lease,
-    },
-  ],
-  review_task: [
-    "Independently review submitted work and record evidence. Verify every criterion on approval.",
-    {
-      id,
-      action: z.enum(["approve", "revise", "reject"]),
-      findings: detail.min(1),
-      verified: labels,
     },
   ],
 } satisfies Record<string, [string, z.ZodRawShape]>;
